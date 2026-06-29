@@ -1,0 +1,626 @@
+from ultralytics import YOLO
+import cv2
+import pandas as pd
+import numpy as np
+
+VIDEO_IN = "videos/one.mov"
+VIDEO_OUT = "head_and_bat_tracked.mp4"
+CSV_OUT = "head_and_bat_positions.csv"
+
+pose_model = YOLO("yolo26n-pose.pt")
+bat_model = YOLO("best-bat-detector.pt")
+
+cap = cv2.VideoCapture(VIDEO_IN)
+fps = cap.get(cv2.CAP_PROP_FPS)
+w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+cap.release()
+
+if fps is None or fps <= 1:
+    fps = 30.0
+
+writer = cv2.VideoWriter(VIDEO_OUT, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+
+rows = []
+
+# YOLO COCO pose keypoints:
+# 0 nose, 1 left eye, 2 right eye, 3 left ear, 4 right ear, 8 right elbow
+HEAD_KPTS = [0, 1, 2, 3, 4]
+RIGHT_ELBOW_KPT = 8
+KPT_CONF_THRESHOLD = 0.35
+BODY_KPTS = {
+    "left_shoulder": 5,
+    "right_shoulder": 6,
+    "left_hip": 11,
+    "right_hip": 12,
+    "left_knee": 13,
+    "right_knee": 14,
+    "left_ankle": 15,
+    "right_ankle": 16,
+}
+FRONT_KNEE_KEY = "left_knee"
+FRONT_FOOT_KEY = "left_ankle"
+BACK_FOOT_KEY = "right_ankle"
+BAT_TARGET_CLASSES = ["bat-tip", "cricket-bat"]
+BAT_COLORS = {
+    "bat-tip": (0, 0, 255),
+    "cricket-bat": (0, 255, 255),
+}
+POINT_COLORS = {
+    "left_shoulder": (255, 128, 0),
+    "right_shoulder": (255, 0, 128),
+    "left_hip": (128, 255, 0),
+    "right_hip": (0, 255, 128),
+    "left_knee": (128, 0, 255),
+    "right_knee": (0, 128, 255),
+    "left_ankle": (255, 255, 0),
+    "right_ankle": (255, 0, 255),
+    "shoulder_midpoint": (255, 255, 255),
+    "hip_midpoint": (180, 180, 180),
+}
+
+
+def detection_center(detections, idx):
+    if hasattr(detections, "xywhr") and detections.xywhr is not None:
+        xywhr = detections.xywhr.cpu().numpy()
+        return np.array([xywhr[idx][0], xywhr[idx][1]], dtype=np.float32)
+
+    xyxy = detections.xyxy.cpu().numpy()
+    x1, y1, x2, y2 = xyxy[idx]
+    return np.array([(x1 + x2) / 2, (y1 + y2) / 2], dtype=np.float32)
+
+
+def detection_polygon(detections, idx):
+    if hasattr(detections, "xyxyxyxy") and detections.xyxyxyxy is not None:
+        return detections.xyxyxyxy[idx].cpu().numpy().astype(np.float32)
+
+    xyxy = detections.xyxy.cpu().numpy()
+    x1, y1, x2, y2 = xyxy[idx]
+    return np.array([
+        [x1, y1],
+        [x2, y1],
+        [x2, y2],
+        [x1, y2],
+    ], dtype=np.float32)
+
+
+def find_bat_points(frame):
+    bat_result = bat_model.predict(
+        source=frame,
+        conf=0.25,
+        imgsz=960,
+        verbose=False
+    )[0]
+
+    detections = bat_result.obb if bat_result.obb is not None else bat_result.boxes
+    bat_points = {}
+
+    if detections is None or len(detections) == 0:
+        return bat_points
+
+    for target_name in BAT_TARGET_CLASSES:
+        target_ids = [
+            class_id for class_id, name in bat_result.names.items()
+            if name == target_name
+        ]
+
+        if len(target_ids) == 0:
+            continue
+
+        target_id = target_ids[0]
+        matching_indices = [
+            i for i, cls in enumerate(detections.cls)
+            if int(cls.item()) == target_id
+        ]
+
+        if len(matching_indices) == 0:
+            continue
+
+        best_idx = max(
+            matching_indices,
+            key=lambda i: detections.conf[i].item()
+        )
+
+        bat_points[target_name] = {
+            "xy": detection_center(detections, best_idx),
+            "polygon": detection_polygon(detections, best_idx),
+            "conf": float(detections.conf[best_idx].item()),
+        }
+
+    return bat_points
+
+
+def bat_tip_fallback_from_polygon(polygon, elbow_xy):
+    distances = np.linalg.norm(polygon - elbow_xy, axis=1)
+    furthest_indices = np.argsort(distances)[-2:]
+    return np.mean(polygon[furthest_indices], axis=0)
+
+
+def get_visible_keypoint(kpts, idx):
+    x, y, conf = kpts[idx]
+
+    if conf <= KPT_CONF_THRESHOLD:
+        return None, float(conf)
+
+    return np.array([x, y], dtype=np.float32), float(conf)
+
+
+def midpoint(point_a, point_b):
+    if point_a is None or point_b is None:
+        return None
+
+    return (point_a + point_b) / 2.0
+
+
+def point_distance(point_a, point_b):
+    if point_a is None or point_b is None:
+        return None
+
+    return float(np.linalg.norm(point_a - point_b))
+
+
+def velocity_components(current_xy, previous_xy):
+    if current_xy is None or previous_xy is None:
+        return None, None, None
+
+    velocity = (current_xy - previous_xy) * fps
+    speed = float(np.linalg.norm(velocity))
+    return float(velocity[0]), float(velocity[1]), speed
+
+
+def bat_angle_degrees(polygon):
+    if polygon is None:
+        return None
+
+    edge_vectors = []
+    for idx in range(4):
+        edge_vectors.append(polygon[(idx + 1) % 4] - polygon[idx])
+
+    longest_edge = max(edge_vectors, key=lambda edge: np.linalg.norm(edge))
+    return float(np.degrees(np.arctan2(longest_edge[1], longest_edge[0])))
+
+
+def draw_named_point(frame, name, xy, radius=5):
+    if xy is None:
+        return
+
+    color = POINT_COLORS.get(name, (255, 255, 255))
+    x, y = int(xy[0]), int(xy[1])
+    cv2.circle(frame, (x, y), radius, color, -1)
+    cv2.putText(
+        frame,
+        name,
+        (x + 7, y - 7),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        color,
+        1
+    )
+
+
+class PointKalmanTracker:
+    """
+    Simple constant-velocity Kalman tracker for a 2D point.
+
+    State:
+        [x, y, vx, vy]
+
+    Measurement:
+        [x, y]
+    """
+
+    def __init__(self, fps, process_noise=35.0, measurement_noise=80.0):
+        self.dt = 1.0 / fps
+        self.kf = cv2.KalmanFilter(4, 2)
+
+        # State transition matrix.
+        # x' = x + vx * dt
+        # y' = y + vy * dt
+        self.kf.transitionMatrix = np.array([
+            [1, 0, self.dt, 0],
+            [0, 1, 0, self.dt],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1],
+        ], dtype=np.float32)
+
+        # Measurement matrix: we observe x and y only.
+        self.kf.measurementMatrix = np.array([
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+        ], dtype=np.float32)
+
+        # Process noise: higher = allows faster acceleration/change.
+        self.kf.processNoiseCov = np.eye(4, dtype=np.float32) * process_noise
+
+        # Measurement noise: higher = trust YOLO measurements less.
+        self.base_measurement_noise = measurement_noise
+        self.kf.measurementNoiseCov = np.eye(2, dtype=np.float32) * measurement_noise
+
+        # Initial uncertainty.
+        self.kf.errorCovPost = np.eye(4, dtype=np.float32) * 500.0
+
+        self.initialized = False
+        self.missed_frames = 0
+
+    def initialize(self, x, y):
+        self.kf.statePre = np.array([[x], [y], [0], [0]], dtype=np.float32)
+        self.kf.statePost = np.array([[x], [y], [0], [0]], dtype=np.float32)
+        self.initialized = True
+        self.missed_frames = 0
+
+    def update(self, measurement_xy=None, measurement_conf=0.0):
+        """
+        measurement_xy:
+            np.array([x, y]) or None
+
+        measurement_conf:
+            0.0 to 1.0. Higher means trust the detection more.
+        """
+
+        if not self.initialized:
+            if measurement_xy is None:
+                return None, "not_initialized"
+
+            self.initialize(float(measurement_xy[0]), float(measurement_xy[1]))
+            return measurement_xy.astype(float), "initialized"
+
+        # Always predict first.
+        prediction = self.kf.predict()
+        pred_xy = np.array([
+            float(prediction[0, 0]),
+            float(prediction[1, 0])
+        ])
+
+        if measurement_xy is None:
+            self.missed_frames += 1
+            return pred_xy, "kalman_predict_only"
+
+        measurement_xy = np.array(measurement_xy, dtype=np.float32)
+
+        # Reject obvious jumps. This helps when YOLO briefly locks onto
+        # another person/object or a bad helmet/head estimate.
+        dist = np.linalg.norm(measurement_xy - pred_xy)
+        max_reasonable_jump = 0.18 * max(w, h)
+
+        if dist > max_reasonable_jump and self.missed_frames < 8:
+            self.missed_frames += 1
+            return pred_xy, "kalman_rejected_jump"
+
+        # Adaptive measurement noise:
+        # - high-confidence head keypoints: trust measurement more
+        # - bbox fallback: trust measurement less
+        measurement_conf = float(np.clip(measurement_conf, 0.05, 1.0))
+        adaptive_noise = self.base_measurement_noise / measurement_conf
+        self.kf.measurementNoiseCov = np.eye(2, dtype=np.float32) * adaptive_noise
+
+        corrected = self.kf.correct(np.array([
+            [measurement_xy[0]],
+            [measurement_xy[1]]
+        ], dtype=np.float32))
+
+        self.missed_frames = 0
+
+        corrected_xy = np.array([
+            float(corrected[0, 0]),
+            float(corrected[1, 0])
+        ])
+
+        return corrected_xy, "kalman_corrected"
+
+
+head_tracker = PointKalmanTracker(
+    fps=fps,
+
+    # Tune these two numbers first.
+    # Higher process_noise = follows quick head movement more aggressively.
+    # Higher measurement_noise = smoother but more lag.
+    process_noise=45.0,
+    measurement_noise=90.0
+)
+
+bat_tip_tracker = PointKalmanTracker(
+    fps=fps,
+    process_noise=140.0,
+    measurement_noise=70.0
+)
+
+body_trackers = {
+    key: PointKalmanTracker(
+        fps=fps,
+        process_noise=80.0,
+        measurement_noise=90.0
+    )
+    for key in BODY_KPTS
+}
+
+frame_idx = 0
+previous_bat_tip_xy = None
+previous_front_foot_xy = None
+previous_back_foot_xy = None
+
+for result in pose_model.predict(
+    source=VIDEO_IN,
+    stream=True,
+    verbose=False
+):
+    frame = result.orig_img.copy()
+    bat_points = find_bat_points(frame)
+
+    measurement_xy = None
+    measurement_conf = 0.0
+    detection_method = "none"
+    right_elbow_xy = None
+    right_elbow_conf = 0.0
+    body_points = {
+        key: {"xy": None, "conf": 0.0}
+        for key in BODY_KPTS
+    }
+
+    # get the xy point of the head from the current frame
+    if result.keypoints is not None and result.boxes is not None:
+        boxes = result.boxes.xyxy.cpu().numpy()
+        keypoints = result.keypoints.data.cpu().numpy()
+
+        if len(boxes) > 0:
+            # Assume the batter is the largest detected person.
+            areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+            person_idx = int(np.argmax(areas))
+
+            kpts = keypoints[person_idx]
+            box = boxes[person_idx]
+
+            elbow_x, elbow_y, elbow_conf = kpts[RIGHT_ELBOW_KPT]
+            if elbow_conf > KPT_CONF_THRESHOLD:
+                right_elbow_xy = np.array([elbow_x, elbow_y], dtype=np.float32)
+                right_elbow_conf = float(elbow_conf)
+
+            for key, kpt_idx in BODY_KPTS.items():
+                xy, conf = get_visible_keypoint(kpts, kpt_idx)
+                body_points[key] = {
+                    "xy": xy,
+                    "conf": conf,
+                }
+
+            visible_head_points = []
+            visible_head_confs = []
+
+            for idx in HEAD_KPTS:
+                x, y, conf = kpts[idx]
+
+                if conf > KPT_CONF_THRESHOLD:
+                    visible_head_points.append([x, y])
+                    visible_head_confs.append(conf)
+
+            if len(visible_head_points) > 0:
+                measurement_xy = np.mean(visible_head_points, axis=0)
+                measurement_conf = float(np.mean(visible_head_confs))
+                detection_method = "head_keypoints"
+            else:
+                # Helmet/head keypoints can vanish from side view.
+                # Fallback: approximate head as top-center of person box.
+                x1, y1, x2, y2 = box
+                measurement_xy = np.array([
+                    (x1 + x2) / 2,
+                    y1 + 0.08 * (y2 - y1)
+                ], dtype=np.float32)
+
+                # Lower confidence because this is only an approximation.
+                measurement_conf = 0.20
+                detection_method = "bbox_top"
+
+    tracked_xy, kalman_method = head_tracker.update(
+        measurement_xy=measurement_xy,
+        measurement_conf=measurement_conf
+    )
+
+    raw_cricket_bat = bat_points.get("cricket-bat")
+    raw_bat_tip = bat_points.get("bat-tip")
+
+    bat_polygon = None
+    cricket_bat_conf = 0.0
+
+    if raw_cricket_bat is not None:
+        cricket_bat_conf = float(raw_cricket_bat["conf"])
+        bat_polygon = raw_cricket_bat["polygon"]
+
+    bat_tip_measurement = None
+    bat_tip_measurement_conf = 0.0
+    bat_tip_source = "none"
+
+    if raw_bat_tip is not None:
+        bat_tip_measurement = raw_bat_tip["xy"]
+        bat_tip_measurement_conf = float(raw_bat_tip["conf"])
+        bat_tip_source = "detected"
+    elif raw_cricket_bat is not None and right_elbow_xy is not None:
+        bat_tip_measurement = bat_tip_fallback_from_polygon(
+            raw_cricket_bat["polygon"],
+            right_elbow_xy
+        )
+        bat_tip_measurement_conf = 0.20
+        bat_tip_source = "fallback_from_bat_polygon"
+
+    tracked_bat_tip, bat_tip_kalman_method = bat_tip_tracker.update(
+        measurement_xy=bat_tip_measurement,
+        measurement_conf=bat_tip_measurement_conf
+    )
+
+    if bat_tip_measurement is None:
+        bat_tip_source = bat_tip_kalman_method
+
+    tracked_body_points = {}
+    for key, point_data in body_points.items():
+        tracked_body_xy, body_kalman_method = body_trackers[key].update(
+            measurement_xy=point_data["xy"],
+            measurement_conf=point_data["conf"]
+        )
+        tracked_body_points[key] = {
+            "xy": tracked_body_xy,
+            "raw_xy": point_data["xy"],
+            "conf": point_data["conf"],
+            "kalman_method": body_kalman_method,
+        }
+
+    if tracked_xy is not None:
+        x, y = int(tracked_xy[0]), int(tracked_xy[1])
+
+        # Draw Kalman-smoothed head point.
+        cv2.circle(frame, (x, y), 8, (0, 255, 0), -1)
+
+        # Draw raw measurement too, smaller and blue, so you can compare jitter.
+        if measurement_xy is not None:
+            mx, my = int(measurement_xy[0]), int(measurement_xy[1])
+            cv2.circle(frame, (mx, my), 4, (255, 0, 0), -1)
+
+        label = f"{detection_method} | {kalman_method}"
+        cv2.putText(
+            frame,
+            label,
+            (x + 10, y - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 255, 0),
+            2
+        )
+
+    if bat_polygon is not None:
+        bat_center = np.mean(bat_polygon, axis=0)
+        bx, by = int(bat_center[0]), int(bat_center[1])
+        color = BAT_COLORS["cricket-bat"]
+        polygon = bat_polygon.astype(np.int32).reshape((-1, 1, 2))
+        cv2.polylines(frame, [polygon], isClosed=True, color=color, thickness=3)
+
+        cv2.putText(
+            frame,
+            f"cricket-bat {cricket_bat_conf:.2f}",
+            (bx + 10, by - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            2
+        )
+
+    if tracked_bat_tip is not None:
+        tx, ty = int(tracked_bat_tip[0]), int(tracked_bat_tip[1])
+        color = BAT_COLORS["bat-tip"]
+        cv2.circle(frame, (tx, ty), 7, color, -1)
+        cv2.putText(
+            frame,
+            f"bat-tip {bat_tip_source}",
+            (tx + 10, ty - 10),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            2
+        )
+
+    left_shoulder_xy = tracked_body_points["left_shoulder"]["xy"]
+    right_shoulder_xy = tracked_body_points["right_shoulder"]["xy"]
+    left_hip_xy = tracked_body_points["left_hip"]["xy"]
+    right_hip_xy = tracked_body_points["right_hip"]["xy"]
+    front_knee_xy = tracked_body_points[FRONT_KNEE_KEY]["xy"]
+    front_foot_xy = tracked_body_points[FRONT_FOOT_KEY]["xy"]
+    back_foot_xy = tracked_body_points[BACK_FOOT_KEY]["xy"]
+
+    shoulder_midpoint_xy = midpoint(left_shoulder_xy, right_shoulder_xy)
+    hip_midpoint_xy = midpoint(left_hip_xy, right_hip_xy)
+    stance_width = point_distance(front_foot_xy, back_foot_xy)
+    bat_angle_deg = bat_angle_degrees(bat_polygon)
+
+    for key, point_data in tracked_body_points.items():
+        draw_named_point(frame, key, point_data["xy"])
+
+    draw_named_point(frame, "shoulder_midpoint", shoulder_midpoint_xy, radius=6)
+    draw_named_point(frame, "hip_midpoint", hip_midpoint_xy, radius=6)
+
+    cricket_bat_center = None
+    if bat_polygon is not None:
+        cricket_bat_center = np.mean(bat_polygon, axis=0)
+
+    bat_tip_vx, bat_tip_vy, bat_tip_speed = velocity_components(
+        tracked_bat_tip,
+        previous_bat_tip_xy
+    )
+    front_foot_vx, front_foot_vy, front_foot_speed = velocity_components(
+        front_foot_xy,
+        previous_front_foot_xy
+    )
+    back_foot_vx, back_foot_vy, back_foot_speed = velocity_components(
+        back_foot_xy,
+        previous_back_foot_xy
+    )
+
+    row = {
+        "frame": frame_idx,
+        "time_sec": frame_idx / fps,
+        "raw_head_x": None if measurement_xy is None else float(measurement_xy[0]),
+        "raw_head_y": None if measurement_xy is None else float(measurement_xy[1]),
+        "tracked_head_x": None if tracked_xy is None else float(tracked_xy[0]),
+        "tracked_head_y": None if tracked_xy is None else float(tracked_xy[1]),
+        "measurement_conf": float(measurement_conf),
+        "detection_method": detection_method,
+        "kalman_method": kalman_method,
+        "right_elbow_x": None if right_elbow_xy is None else float(right_elbow_xy[0]),
+        "right_elbow_y": None if right_elbow_xy is None else float(right_elbow_xy[1]),
+        "right_elbow_conf": float(right_elbow_conf),
+        "bat_tip_x": None if tracked_bat_tip is None else float(tracked_bat_tip[0]),
+        "bat_tip_y": None if tracked_bat_tip is None else float(tracked_bat_tip[1]),
+        "bat_tip_conf": float(bat_tip_measurement_conf) if bat_tip_measurement is not None else 0.0,
+        "bat_tip_source": bat_tip_source,
+        "bat_tip_kalman_method": bat_tip_kalman_method,
+        "cricket_bat_x": None if cricket_bat_center is None else float(cricket_bat_center[0]),
+        "cricket_bat_y": None if cricket_bat_center is None else float(cricket_bat_center[1]),
+        "cricket_bat_conf": float(cricket_bat_conf),
+        "front_knee_x": None if front_knee_xy is None else float(front_knee_xy[0]),
+        "front_knee_y": None if front_knee_xy is None else float(front_knee_xy[1]),
+        "front_knee_conf": float(tracked_body_points[FRONT_KNEE_KEY]["conf"]),
+        "front_foot_x": None if front_foot_xy is None else float(front_foot_xy[0]),
+        "front_foot_y": None if front_foot_xy is None else float(front_foot_xy[1]),
+        "front_foot_conf": float(tracked_body_points[FRONT_FOOT_KEY]["conf"]),
+        "back_foot_x": None if back_foot_xy is None else float(back_foot_xy[0]),
+        "back_foot_y": None if back_foot_xy is None else float(back_foot_xy[1]),
+        "back_foot_conf": float(tracked_body_points[BACK_FOOT_KEY]["conf"]),
+        "stance_width": stance_width,
+        "shoulder_midpoint_x": None if shoulder_midpoint_xy is None else float(shoulder_midpoint_xy[0]),
+        "shoulder_midpoint_y": None if shoulder_midpoint_xy is None else float(shoulder_midpoint_xy[1]),
+        "hip_midpoint_x": None if hip_midpoint_xy is None else float(hip_midpoint_xy[0]),
+        "hip_midpoint_y": None if hip_midpoint_xy is None else float(hip_midpoint_xy[1]),
+        "bat_angle_deg": bat_angle_deg,
+        "bat_tip_vx": bat_tip_vx,
+        "bat_tip_vy": bat_tip_vy,
+        "bat_tip_speed": bat_tip_speed,
+        "front_foot_vx": front_foot_vx,
+        "front_foot_vy": front_foot_vy,
+        "front_foot_speed": front_foot_speed,
+        "back_foot_vx": back_foot_vx,
+        "back_foot_vy": back_foot_vy,
+        "back_foot_speed": back_foot_speed,
+    }
+
+    for key, point_data in tracked_body_points.items():
+        xy = point_data["xy"]
+        row[f"{key}_x"] = None if xy is None else float(xy[0])
+        row[f"{key}_y"] = None if xy is None else float(xy[1])
+        row[f"{key}_conf"] = float(point_data["conf"])
+        row[f"{key}_kalman_method"] = point_data["kalman_method"]
+
+    for corner_idx in range(4):
+        corner = None if bat_polygon is None else bat_polygon[corner_idx]
+        point_num = corner_idx + 1
+        row[f"cricket_bat_p{point_num}_x"] = None if corner is None else float(corner[0])
+        row[f"cricket_bat_p{point_num}_y"] = None if corner is None else float(corner[1])
+
+    rows.append(row)
+
+    previous_bat_tip_xy = None if tracked_bat_tip is None else np.array(tracked_bat_tip, dtype=np.float32)
+    previous_front_foot_xy = None if front_foot_xy is None else np.array(front_foot_xy, dtype=np.float32)
+    previous_back_foot_xy = None if back_foot_xy is None else np.array(back_foot_xy, dtype=np.float32)
+
+    writer.write(frame)
+    frame_idx += 1
+
+writer.release()
+
+pd.DataFrame(rows).to_csv(CSV_OUT, index=False)
+
+print(f"Saved video: {VIDEO_OUT}")
+print(f"Saved CSV: {CSV_OUT}")
