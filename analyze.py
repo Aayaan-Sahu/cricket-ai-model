@@ -432,22 +432,9 @@ def body_scale_series(df):
 def add_motion_features(df, fps):
     df = df.copy()
 
-    bat_tip_speed_smooth = smooth_signal(df["bat_tip_speed"], window=7)
-
-    if "hand_speed" in df.columns:
-        hand_speed_smooth = smooth_signal(df["hand_speed"], window=7)
-    else:
-        hand_speed_smooth = pd.Series(0.0, index=df.index)
-
-    body_scale = pd.to_numeric(df["body_scale"], errors="coerce")
-    body_scale = body_scale.replace([np.inf, -np.inf], np.nan)
-    body_scale = body_scale.interpolate(limit=10, limit_direction="both")
-
-    fallback_scale = body_scale.median()
-    if pd.isna(fallback_scale) or fallback_scale < 20:
-        fallback_scale = max(50.0, 0.15 * max(w, h))
-
-    body_scale = body_scale.fillna(fallback_scale).clip(lower=20.0)
+    bat_tip_speed_smooth = smooth_signal(numeric_series(df, "bat_tip_speed"), window=7)
+    hand_speed_smooth = smooth_signal(numeric_series(df, "hand_speed"), window=7)
+    body_scale = body_scale_series(df)
 
     bat_tip_speed_norm = bat_tip_speed_smooth / body_scale
     hand_speed_norm = hand_speed_smooth / body_scale
@@ -676,7 +663,7 @@ def close_small_gaps(active_mask, max_gap_frames):
     return active_mask
 
 
-def find_trigger_bounds_v2(df, swing_start_idx, fps):
+def find_trigger_bounds(df, swing_start_idx, fps):
     if swing_start_idx <= 0:
         return None, None
 
@@ -712,8 +699,6 @@ def find_trigger_bounds_v2(df, swing_start_idx, fps):
     active = window.to_numpy(dtype=float) > high_threshold
     active = close_small_gaps(active, max_gap_frames=max(1, int(round(0.10 * fps))))
     components = find_activity_components(active, search_start)
-    if len(components) == 0:
-        return None, None
 
     min_duration_frames = max(3, int(round(0.12 * fps)))
     max_gap_to_swing = int(round(0.60 * fps))
@@ -899,7 +884,7 @@ def segment_shots(df, fps):
         if duration > int(round(2.5 * fps)):
             continue
 
-        trigger_start, trigger_end = find_trigger_bounds_v2(df, swing_start, fps)
+        trigger_start, trigger_end = find_trigger_bounds(df, swing_start, fps)
         append_non_overlapping_event(events, {
             "trigger_start": trigger_start,
             "trigger_end": trigger_end,
