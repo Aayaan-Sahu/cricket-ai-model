@@ -3,6 +3,123 @@ import cv2
 import pandas as pd
 import numpy as np
 
+
+def finite_float(value):
+    if value is None or pd.isna(value):
+        return None
+
+    value = float(value)
+    if not np.isfinite(value):
+        return None
+
+    return value
+
+
+def median_value(df, column):
+    if column not in df:
+        return None
+
+    values = pd.to_numeric(df[column], errors="coerce").dropna()
+    if len(values) == 0:
+        return None
+
+    return finite_float(values.median())
+
+
+def metric_value(df, idx, column):
+    if column not in df or idx < 0 or idx >= len(df):
+        return None
+
+    values = pd.to_numeric(df[column], errors="coerce")
+    return finite_float(values.iloc[idx])
+
+
+def format_metric(value):
+    value = finite_float(value)
+    return "None" if value is None else f"{value:.3f}"
+
+
+def head_metrics_for_event(df, event, fps):
+    metrics = dict.fromkeys((
+        "setup_head_x",
+        "setup_head_y",
+        "setup_stance_width",
+        "max_head_movement",
+        "head_stability",
+        "head_front_knee_dx",
+        "head_over_knee_score",
+        "head_vs_hip_lead_setup",
+        "head_vs_hip_lead_contact",
+        "head_vs_hip_lead_change",
+    ))
+    if len(df) == 0:
+        return metrics
+
+    swing_start = int(event["swing_start"])
+    swing_end = int(event["swing_end"])
+    contact_idx = int(event["swing_peak"])
+
+    setup_start = event.get("trigger_start")
+    if setup_start is None:
+        setup_start = max(0, swing_start - int(round(0.5 * fps)))
+
+    setup_start = max(0, int(setup_start))
+    setup_end = min(len(df) - 1, swing_start)
+    swing_start = max(0, swing_start)
+    swing_end = min(len(df) - 1, swing_end)
+
+    setup_window = df.iloc[setup_start:setup_end + 1]
+    swing_window = df.iloc[swing_start:swing_end + 1]
+
+    setup_head_x = median_value(setup_window, "tracked_head_x")
+    setup_head_y = median_value(setup_window, "tracked_head_y")
+    setup_stance_width = median_value(setup_window, "stance_width")
+
+    metrics["setup_head_x"] = setup_head_x
+    metrics["setup_head_y"] = setup_head_y
+    metrics["setup_stance_width"] = setup_stance_width
+
+    if (
+        setup_head_x is not None
+        and setup_head_y is not None
+        and setup_stance_width
+        and setup_stance_width > 0
+        and "tracked_head_x" in swing_window
+        and "tracked_head_y" in swing_window
+    ):
+        head_x = pd.to_numeric(swing_window["tracked_head_x"], errors="coerce")
+        head_y = pd.to_numeric(swing_window["tracked_head_y"], errors="coerce")
+        displacement = np.sqrt((head_x - setup_head_x) ** 2 + (head_y - setup_head_y) ** 2)
+        displacement = (displacement / setup_stance_width).dropna()
+        if len(displacement) > 0:
+            metrics["max_head_movement"] = finite_float(displacement.max())
+            metrics["head_stability"] = finite_float(displacement.std(ddof=0))
+
+    contact_head_x = metric_value(df, contact_idx, "tracked_head_x")
+    contact_knee_x = metric_value(df, contact_idx, "front_knee_x")
+    contact_hip_x = metric_value(df, contact_idx, "hip_midpoint_x")
+    contact_stance_width = metric_value(df, contact_idx, "stance_width")
+
+    if contact_head_x is not None and contact_knee_x is not None:
+        metrics["head_front_knee_dx"] = contact_head_x - contact_knee_x
+        if contact_stance_width and contact_stance_width > 0:
+            metrics["head_over_knee_score"] = abs(contact_head_x - contact_knee_x) / contact_stance_width
+
+    setup_hip_x = median_value(setup_window, "hip_midpoint_x")
+    if setup_head_x is not None and setup_hip_x is not None:
+        metrics["head_vs_hip_lead_setup"] = setup_head_x - setup_hip_x
+
+    if contact_head_x is not None and contact_hip_x is not None:
+        metrics["head_vs_hip_lead_contact"] = contact_head_x - contact_hip_x
+
+    if metrics["head_vs_hip_lead_setup"] is not None and metrics["head_vs_hip_lead_contact"] is not None:
+        metrics["head_vs_hip_lead_change"] = (
+            metrics["head_vs_hip_lead_contact"] - metrics["head_vs_hip_lead_setup"]
+        )
+
+    return metrics
+
+
 VIDEO_IN = "videos/two-short.mp4"
 VIDEO_OUT = "head_and_bat_tracked.mp4"
 CSV_OUT = "head_and_bat_positions.csv"
@@ -24,13 +141,16 @@ writer = cv2.VideoWriter(VIDEO_OUT, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h)
 rows = []
 
 # YOLO COCO pose keypoints:
-# 0 nose, 1 left eye, 2 right eye, 3 left ear, 4 right ear, 8 right elbow
+# 0 nose, 1 left eye, 2 right eye, 3 left ear, 4 right ear
 HEAD_KPTS = [0, 1, 2, 3, 4]
-RIGHT_ELBOW_KPT = 8
 KPT_CONF_THRESHOLD = 0.35
 BODY_KPTS = {
     "left_shoulder": 5,
     "right_shoulder": 6,
+    "left_elbow": 7,
+    "right_elbow": 8,
+    "left_wrist": 9,
+    "right_wrist": 10,
     "left_hip": 11,
     "right_hip": 12,
     "left_knee": 13,
@@ -49,6 +169,10 @@ BAT_COLORS = {
 POINT_COLORS = {
     "left_shoulder": (255, 128, 0),
     "right_shoulder": (255, 0, 128),
+    "left_elbow": (200, 100, 255),
+    "right_elbow": (100, 200, 255),
+    "left_wrist": (255, 200, 100),
+    "right_wrist": (100, 255, 200),
     "left_hip": (128, 255, 0),
     "right_hip": (0, 255, 128),
     "left_knee": (128, 0, 255),
@@ -57,6 +181,7 @@ POINT_COLORS = {
     "right_ankle": (255, 0, 255),
     "shoulder_midpoint": (255, 255, 255),
     "hip_midpoint": (180, 180, 180),
+    "hand_midpoint": (255, 255, 255),
 }
 
 
@@ -198,10 +323,17 @@ def draw_named_point(frame, name, xy, radius=5):
     )
 
 
-def smooth_signal(series):
-    values = pd.to_numeric(series, errors="coerce").fillna(0.0)
-    values = values.rolling(window=5, center=True, min_periods=1).median()
-    return values.rolling(window=5, center=True, min_periods=1).mean()
+# cleans up, fills missing gaps, smooths out noisy data
+def smooth_signal(series, window=7):
+    values = pd.to_numeric(series, errors="coerce")  # force numeric data
+    values = values.interpolate(limit=5, limit_direction="both")  # fill missing gaps
+
+    median = values.median()
+    values = values.fillna(0.0 if pd.isna(median) else median)
+
+    values = values.rolling(window=window, center=True, min_periods=1).median()
+    values = values.rolling(window=window, center=True, min_periods=1).mean()
+    return values
 
 
 def robust_threshold(values, upper_percentile, iqr_multiplier):
@@ -216,29 +348,115 @@ def robust_threshold(values, upper_percentile, iqr_multiplier):
     return max(p_upper, median + iqr_multiplier * iqr)
 
 
+def robust_z_nonnegative(series, clip_max=10.0):
+    values = pd.to_numeric(series, errors="coerce")
+    values = values.replace([np.inf, -np.inf], np.nan)
+
+    median = values.median()
+    mad = (values - median).abs().median()
+
+    if pd.isna(median) or pd.isna(mad) or mad < 1e-6:
+        return pd.Series(np.zeros(len(values)), index=values.index)
+
+    z = (values - median) / (1.4826 * mad)
+    z = z.clip(lower=0.0, upper=clip_max)
+    return z.fillna(0.0)
+
+
+def angle_speed_from_degrees(angle_series, fps):
+    angles = pd.to_numeric(angle_series, errors="coerce")
+    angles = angles.interpolate(limit=5, limit_direction="both")
+
+    if angles.isna().all():
+        return pd.Series(np.zeros(len(angles)), index=angles.index)
+
+    angles = angles.ffill().bfill()
+    radians = np.deg2rad(angles.to_numpy(dtype=float))
+    unwrapped = np.unwrap(radians)
+    omega = np.abs(np.diff(unwrapped, prepend=unwrapped[0])) * fps
+    return pd.Series(omega, index=angles.index)
+
+
+def add_motion_features(df, fps):
+    df = df.copy()
+
+    bat_tip_speed_smooth = smooth_signal(df["bat_tip_speed"], window=7)
+
+    if "hand_speed" in df.columns:
+        hand_speed_smooth = smooth_signal(df["hand_speed"], window=7)
+    else:
+        hand_speed_smooth = pd.Series(0.0, index=df.index)
+
+    body_scale = pd.to_numeric(df["body_scale"], errors="coerce")
+    body_scale = body_scale.replace([np.inf, -np.inf], np.nan)
+    body_scale = body_scale.interpolate(limit=10, limit_direction="both")
+
+    fallback_scale = body_scale.median()
+    if pd.isna(fallback_scale) or fallback_scale < 20:
+        fallback_scale = max(50.0, 0.15 * max(w, h))
+
+    body_scale = body_scale.fillna(fallback_scale).clip(lower=20.0)
+
+    bat_tip_speed_norm = bat_tip_speed_smooth / body_scale
+    hand_speed_norm = hand_speed_smooth / body_scale
+
+    bat_angular_speed = angle_speed_from_degrees(df["bat_angle_deg"], fps)
+    bat_angular_speed_smooth = smooth_signal(bat_angular_speed, window=7)
+
+    source = df["bat_tip_source"].fillna("").astype(str)
+    conf = pd.to_numeric(df["bat_tip_conf"], errors="coerce").fillna(0.0)
+    quality = pd.Series(
+        np.where(
+            source.eq("detected"),
+            conf.clip(0.0, 1.0),
+            np.where(source.eq("fallback_from_bat_polygon"), 0.35, 0.10)
+        ),
+        index=df.index
+    )
+
+    z_tip = robust_z_nonnegative(bat_tip_speed_norm)
+    z_hand = robust_z_nonnegative(hand_speed_norm)
+    z_angle = robust_z_nonnegative(bat_angular_speed_smooth)
+
+    df["movement_energy"] = (
+        1.00 * z_tip * quality.clip(lower=0.20)
+        + 0.50 * z_hand
+        + 0.50 * z_angle
+    )
+    df["movement_energy"] = smooth_signal(df["movement_energy"], window=7)
+
+    return df
+
+
 def find_swing_peaks(df, fps):
-    if len(df) < 3 or "bat_tip_speed" not in df:
+    if len(df) < 3 or "movement_energy" not in df:
         return []
 
-    smoothed = smooth_signal(df["bat_tip_speed"])
-    df["bat_tip_speed_smoothed"] = smoothed
+    energy = pd.to_numeric(df["movement_energy"], errors="coerce").fillna(0.0)
+    energy = smooth_signal(energy, window=7)
+    df["movement_energy"] = energy
 
-    threshold = robust_threshold(smoothed, 0.90, 3.0)
+    threshold = robust_threshold(energy, 0.85, 2.0)
+    values = energy.to_numpy(dtype=float)
+    max_value = float(np.nanmax(values))
+
+    if threshold >= max_value:
+        threshold = float(energy.quantile(0.95))
+
     candidate_peaks = []
-    speed = smoothed.to_numpy(dtype=float)
 
-    for idx in range(1, len(speed) - 1):
+    for idx in range(1, len(values) - 1):
         if (
-            speed[idx] > threshold
-            and speed[idx] >= speed[idx - 1]
-            and speed[idx] >= speed[idx + 1]
+            values[idx] > threshold
+            and values[idx] >= values[idx - 1]
+            and values[idx] >= values[idx + 1]
         ):
             candidate_peaks.append(idx)
 
     if len(candidate_peaks) == 0:
         return []
 
-    min_spacing = max(1, int(round(fps * 1.0)))
+    min_spacing = max(1, int(round(fps * 0.60)))
     merged_peaks = []
 
     for peak_idx in candidate_peaks:
@@ -248,7 +466,7 @@ def find_swing_peaks(df, fps):
 
         previous_peak_idx = merged_peaks[-1]
         if peak_idx - previous_peak_idx < min_spacing:
-            if speed[peak_idx] > speed[previous_peak_idx]:
+            if values[peak_idx] > values[previous_peak_idx]:
                 merged_peaks[-1] = peak_idx
         else:
             merged_peaks.append(peak_idx)
@@ -256,37 +474,40 @@ def find_swing_peaks(df, fps):
     return merged_peaks
 
 
-def first_index_at_or_above(values, start_idx, end_idx, threshold):
-    for idx in range(start_idx, end_idx + 1):
-        if values[idx] >= threshold:
-            return idx
-
-    return None
-
-
-def find_swing_bounds(speed, peak_idx, threshold, fps):
-    sustained_frames = 3
-    search_radius = max(sustained_frames, int(round(fps * 1.5)))
+def find_swing_bounds(energy, peak_idx, low_threshold, fps):
+    values = np.asarray(energy, dtype=float)
+    start_quiet_frames = max(3, int(round(0.15 * fps)))
+    end_quiet_frames = max(4, int(round(0.25 * fps)))
+    search_radius = max(int(round(fps * 1.75)), end_quiet_frames)
     start_limit = max(0, peak_idx - search_radius)
-    end_limit = min(len(speed) - 1, peak_idx + search_radius)
+    end_limit = min(len(values) - 1, peak_idx + search_radius)
 
     swing_start = start_limit
-    for idx in range(peak_idx - sustained_frames + 1, start_limit - 1, -1):
-        if np.all(speed[idx:idx + sustained_frames] < threshold):
-            next_active_idx = first_index_at_or_above(
-                speed,
-                min(idx + sustained_frames, peak_idx),
-                peak_idx,
-                threshold
-            )
-            swing_start = start_limit if next_active_idx is None else next_active_idx
-            break
+    quiet_count = 0
+
+    for idx in range(peak_idx, start_limit - 1, -1):
+        if values[idx] < low_threshold:
+            quiet_count += 1
+            if quiet_count >= start_quiet_frames:
+                swing_start = idx + quiet_count
+                break
+        else:
+            quiet_count = 0
 
     swing_end = end_limit
-    for idx in range(peak_idx, end_limit - sustained_frames + 2):
-        if np.all(speed[idx:idx + sustained_frames] < threshold):
-            swing_end = idx
-            break
+    quiet_count = 0
+
+    for idx in range(peak_idx, end_limit + 1):
+        if values[idx] < low_threshold:
+            quiet_count += 1
+            if quiet_count >= end_quiet_frames:
+                swing_end = idx - quiet_count + 1
+                break
+        else:
+            quiet_count = 0
+
+    swing_start = max(0, swing_start - int(round(0.10 * fps)))
+    swing_end = min(len(values) - 1, swing_end + int(round(0.20 * fps)))
 
     return swing_start, swing_end
 
@@ -339,6 +560,7 @@ def frame_time_label(df, idx):
 
 def print_shot_events(events, df):
     for shot_idx, event in enumerate(events, start=1):
+        head_metrics = head_metrics_for_event(df, event, fps)
         if event["trigger_start"] is None:
             trigger_start = "None"
         else:
@@ -355,40 +577,77 @@ def print_shot_events(events, df):
             f"trigger_end={trigger_end}, "
             f"swing_start={frame_time_label(df, event['swing_start'])}, "
             f"swing_peak={frame_time_label(df, event['swing_peak'])}, "
-            f"swing_end={frame_time_label(df, event['swing_end'])}"
+            f"swing_end={frame_time_label(df, event['swing_end'])}, "
+            f"setup_head=({format_metric(head_metrics['setup_head_x'])}, "
+            f"{format_metric(head_metrics['setup_head_y'])}), "
+            f"setup_stance_width={format_metric(head_metrics['setup_stance_width'])}, "
+            f"max_head_movement={format_metric(head_metrics['max_head_movement'])}, "
+            f"head_stability={format_metric(head_metrics['head_stability'])}, "
+            f"head_front_knee_dx={format_metric(head_metrics['head_front_knee_dx'])}, "
+            f"head_over_knee_score={format_metric(head_metrics['head_over_knee_score'])}, "
+            f"head_vs_hip_lead_setup={format_metric(head_metrics['head_vs_hip_lead_setup'])}, "
+            f"head_vs_hip_lead_contact={format_metric(head_metrics['head_vs_hip_lead_contact'])}, "
+            f"head_vs_hip_lead_change={format_metric(head_metrics['head_vs_hip_lead_change'])}"
         )
+
+
+def append_non_overlapping_event(events, event, energy):
+    if len(events) == 0 or event["swing_start"] > events[-1]["swing_end"]:
+        events.append(event)
+        return
+
+    previous_event = events[-1]
+    if energy[event["swing_peak"]] > energy[previous_event["swing_peak"]]:
+        events[-1] = event
 
 
 def segment_shots(df, fps):
     if len(df) == 0:
-        return []
+        return [], df
 
+    df = add_motion_features(df, fps)
     peaks = find_swing_peaks(df, fps)
-    if len(peaks) == 0:
-        return []
+    energy_series = pd.Series(df["movement_energy"].to_numpy(dtype=float))
+    med = float(energy_series.median())
+    mad = float((energy_series - med).abs().median())
+    low_threshold = float(energy_series.quantile(0.60))
+    high_threshold = float(energy_series.quantile(0.85))
 
-    speed = df["bat_tip_speed_smoothed"].to_numpy(dtype=float)
+    if mad >= 1e-6:
+        low_threshold = med + 0.75 * mad
+        high_threshold = med + 2.0 * mad
+
+    energy = energy_series.to_numpy(dtype=float)
     events = []
 
     for peak_idx in peaks:
-        peak_speed = float(speed[peak_idx])
-        swing_threshold = max(float(pd.Series(speed).quantile(0.65)), 0.25 * peak_speed)
+        if energy[peak_idx] < high_threshold:
+            continue
+
         swing_start, swing_end = find_swing_bounds(
-            speed,
+            energy,
             peak_idx,
-            swing_threshold,
+            low_threshold,
             fps
         )
+
+        duration = swing_end - swing_start
+        if duration < int(round(0.25 * fps)):
+            continue
+
+        if duration > int(round(2.5 * fps)):
+            continue
+
         trigger_start, trigger_end = find_trigger_bounds(df, swing_start, fps)
-        events.append({
+        append_non_overlapping_event(events, {
             "trigger_start": trigger_start,
             "trigger_end": trigger_end,
             "swing_start": swing_start,
             "swing_peak": peak_idx,
             "swing_end": swing_end,
-        })
+        }, energy)
 
-    return events
+    return events, df
 
 
 class PointKalmanTracker:
@@ -530,6 +789,7 @@ frame_idx = 0
 previous_bat_tip_xy = None
 previous_front_foot_xy = None
 previous_back_foot_xy = None
+previous_hand_mid_xy = None
 
 for result in pose_model.predict(
     source=VIDEO_IN,
@@ -542,8 +802,6 @@ for result in pose_model.predict(
     measurement_xy = None
     measurement_conf = 0.0
     detection_method = "none"
-    right_elbow_xy = None
-    right_elbow_conf = 0.0
     body_points = {
         key: {"xy": None, "conf": 0.0}
         for key in BODY_KPTS
@@ -561,11 +819,6 @@ for result in pose_model.predict(
 
             kpts = keypoints[person_idx]
             box = boxes[person_idx]
-
-            elbow_x, elbow_y, elbow_conf = kpts[RIGHT_ELBOW_KPT]
-            if elbow_conf > KPT_CONF_THRESHOLD:
-                right_elbow_xy = np.array([elbow_x, elbow_y], dtype=np.float32)
-                right_elbow_conf = float(elbow_conf)
 
             for key, kpt_idx in BODY_KPTS.items():
                 xy, conf = get_visible_keypoint(kpts, kpt_idx)
@@ -619,6 +872,7 @@ for result in pose_model.predict(
     bat_tip_measurement = None
     bat_tip_measurement_conf = 0.0
     bat_tip_source = "none"
+    right_elbow_xy = body_points["right_elbow"]["xy"]
 
     if raw_bat_tip is not None:
         bat_tip_measurement = raw_bat_tip["xy"]
@@ -710,13 +964,21 @@ for result in pose_model.predict(
     right_shoulder_xy = tracked_body_points["right_shoulder"]["xy"]
     left_hip_xy = tracked_body_points["left_hip"]["xy"]
     right_hip_xy = tracked_body_points["right_hip"]["xy"]
+    left_wrist_xy = tracked_body_points["left_wrist"]["xy"]
+    right_wrist_xy = tracked_body_points["right_wrist"]["xy"]
     front_knee_xy = tracked_body_points[FRONT_KNEE_KEY]["xy"]
     front_foot_xy = tracked_body_points[FRONT_FOOT_KEY]["xy"]
     back_foot_xy = tracked_body_points[BACK_FOOT_KEY]["xy"]
 
     shoulder_midpoint_xy = midpoint(left_shoulder_xy, right_shoulder_xy)
     hip_midpoint_xy = midpoint(left_hip_xy, right_hip_xy)
+    hand_midpoint_xy = midpoint(left_wrist_xy, right_wrist_xy)
     stance_width = point_distance(front_foot_xy, back_foot_xy)
+    body_scale = point_distance(shoulder_midpoint_xy, hip_midpoint_xy)
+
+    if body_scale is None or body_scale < 20:
+        body_scale = stance_width
+
     bat_angle_deg = bat_angle_degrees(bat_polygon)
 
     for key, point_data in tracked_body_points.items():
@@ -724,6 +986,7 @@ for result in pose_model.predict(
 
     draw_named_point(frame, "shoulder_midpoint", shoulder_midpoint_xy, radius=6)
     draw_named_point(frame, "hip_midpoint", hip_midpoint_xy, radius=6)
+    draw_named_point(frame, "hand_midpoint", hand_midpoint_xy, radius=6)
 
     cricket_bat_center = None
     if bat_polygon is not None:
@@ -741,6 +1004,10 @@ for result in pose_model.predict(
         back_foot_xy,
         previous_back_foot_xy
     )
+    hand_vx, hand_vy, hand_speed = velocity_components(
+        hand_midpoint_xy,
+        previous_hand_mid_xy
+    )
 
     row = {
         "frame": frame_idx,
@@ -752,9 +1019,6 @@ for result in pose_model.predict(
         "measurement_conf": float(measurement_conf),
         "detection_method": detection_method,
         "kalman_method": kalman_method,
-        "right_elbow_x": None if right_elbow_xy is None else float(right_elbow_xy[0]),
-        "right_elbow_y": None if right_elbow_xy is None else float(right_elbow_xy[1]),
-        "right_elbow_conf": float(right_elbow_conf),
         "bat_tip_x": None if tracked_bat_tip is None else float(tracked_bat_tip[0]),
         "bat_tip_y": None if tracked_bat_tip is None else float(tracked_bat_tip[1]),
         "bat_tip_conf": float(bat_tip_measurement_conf) if bat_tip_measurement is not None else 0.0,
@@ -777,6 +1041,9 @@ for result in pose_model.predict(
         "shoulder_midpoint_y": None if shoulder_midpoint_xy is None else float(shoulder_midpoint_xy[1]),
         "hip_midpoint_x": None if hip_midpoint_xy is None else float(hip_midpoint_xy[0]),
         "hip_midpoint_y": None if hip_midpoint_xy is None else float(hip_midpoint_xy[1]),
+        "hand_midpoint_x": None if hand_midpoint_xy is None else float(hand_midpoint_xy[0]),
+        "hand_midpoint_y": None if hand_midpoint_xy is None else float(hand_midpoint_xy[1]),
+        "body_scale": body_scale,
         "bat_angle_deg": bat_angle_deg,
         "bat_tip_vx": bat_tip_vx,
         "bat_tip_vy": bat_tip_vy,
@@ -787,6 +1054,9 @@ for result in pose_model.predict(
         "back_foot_vx": back_foot_vx,
         "back_foot_vy": back_foot_vy,
         "back_foot_speed": back_foot_speed,
+        "hand_vx": hand_vx,
+        "hand_vy": hand_vy,
+        "hand_speed": hand_speed,
     }
 
     for key, point_data in tracked_body_points.items():
@@ -807,6 +1077,7 @@ for result in pose_model.predict(
     previous_bat_tip_xy = None if tracked_bat_tip is None else np.array(tracked_bat_tip, dtype=np.float32)
     previous_front_foot_xy = None if front_foot_xy is None else np.array(front_foot_xy, dtype=np.float32)
     previous_back_foot_xy = None if back_foot_xy is None else np.array(back_foot_xy, dtype=np.float32)
+    previous_hand_mid_xy = None if hand_midpoint_xy is None else np.array(hand_midpoint_xy, dtype=np.float32)
 
     writer.write(frame)
     frame_idx += 1
@@ -814,7 +1085,7 @@ for result in pose_model.predict(
 writer.release()
 
 frame_df = pd.DataFrame(rows)
-shot_events = segment_shots(frame_df.copy(), fps)
+shot_events, frame_df = segment_shots(frame_df.copy(), fps)
 frame_df.to_csv(CSV_OUT, index=False)
 
 print(f"Saved video: {VIDEO_OUT}")
