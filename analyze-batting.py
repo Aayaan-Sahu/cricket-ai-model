@@ -3,6 +3,8 @@ import cv2
 import pandas as pd
 import numpy as np
 
+from utils import PointKalmanTracker
+
 
 def finite_float(value):
     if value is None or pd.isna(value):
@@ -37,6 +39,91 @@ def metric_value(df, idx, column):
 def format_metric(value):
     value = finite_float(value)
     return "None" if value is None else f"{value:.3f}"
+
+
+def format_bool(value):
+    return "unknown" if value is None else str(bool(value))
+
+
+def shot_window(df, event, fps):
+    swing_start = max(0, int(event["swing_start"]))
+    swing_peak = min(len(df) - 1, max(0, int(event["swing_peak"])))
+    swing_end = min(len(df) - 1, max(0, int(event["swing_end"])))
+
+    trigger_start = event.get("trigger_start")
+    trigger_end = event.get("trigger_end")
+    if trigger_start is None:
+        trigger_start = max(0, swing_start - int(round(0.5 * fps)))
+    if trigger_end is None:
+        trigger_end = max(trigger_start, swing_start - 1)
+
+    trigger_start = max(0, int(trigger_start))
+    trigger_end = min(len(df) - 1, max(trigger_start, int(trigger_end)))
+    setup_start = max(0, trigger_start - int(round(0.5 * fps)))
+    setup_end = max(setup_start, trigger_start)
+
+    return {
+        "setup": (setup_start, setup_end),
+        "trigger": (trigger_start, trigger_end),
+        "swing": (swing_start, swing_end),
+        "contact": swing_peak,
+    }
+
+
+def point_at(df, idx, x_col, y_col):
+    x = metric_value(df, idx, x_col)
+    y = metric_value(df, idx, y_col)
+    if x is None or y is None:
+        return None
+    return np.array([x, y], dtype=float)
+
+
+def median_point(df, window, x_col, y_col):
+    start, end = window
+    if len(df) == 0:
+        return None
+    subset = df.iloc[max(0, start):min(len(df) - 1, end) + 1]
+    x = median_value(subset, x_col)
+    y = median_value(subset, y_col)
+    if x is None or y is None:
+        return None
+    return np.array([x, y], dtype=float)
+
+
+def safe_ratio(numerator, denominator):
+    numerator = finite_float(numerator)
+    denominator = finite_float(denominator)
+    if numerator is None or denominator is None or denominator <= 0:
+        return None
+    return numerator / denominator
+
+
+def cv(values):
+    values = [finite_float(value) for value in values]
+    values = [value for value in values if value is not None]
+    if len(values) == 0:
+        return None
+    mean = float(np.mean(values))
+    if abs(mean) < 1e-9:
+        return None
+    return float(np.std(values, ddof=0) / abs(mean))
+
+
+def score_label(value, good, ok, lower_is_better=True):
+    value = finite_float(value)
+    if value is None:
+        return "unknown"
+    if lower_is_better:
+        if value < good:
+            return "good"
+        if value < ok:
+            return "ok"
+    else:
+        if value > good:
+            return "good"
+        if value > ok:
+            return "ok"
+    return "needs work"
 
 
 def head_metrics_for_event(df, event, fps):
@@ -118,6 +205,135 @@ def head_metrics_for_event(df, event, fps):
         )
 
     return metrics
+
+
+def batting_metrics_for_event(df, event, fps):
+    metrics = head_metrics_for_event(df, event, fps)
+    metrics.update(dict.fromkeys((
+        "trigger_duration_sec",
+        "trigger_to_swing_gap_sec",
+        "trigger_energy_area",
+        "trigger_energy_peak",
+        "stride_length_norm",
+        "stride_dx_norm",
+        "stride_dy_norm",
+        "stride_angle_deg",
+        "head_inside_base",
+        "hip_inside_base",
+        "head_base_offset_norm",
+        "hip_base_offset_norm",
+        "backlift_height_norm",
+        "swing_straightness_mean",
+        "swing_straightness_max",
+        "setup_shoulder_width",
+        "stance_to_shoulder_ratio",
+        "balance_label",
+        "swing_label",
+    )))
+    if len(df) == 0:
+        return metrics
+
+    windows = shot_window(df, event, fps)
+    setup = windows["setup"]
+    trigger_start, trigger_end = windows["trigger"]
+    swing_start, swing_end = windows["swing"]
+    contact_idx = windows["contact"]
+
+    metrics["trigger_duration_sec"] = (trigger_end - trigger_start + 1) / fps
+    metrics["trigger_to_swing_gap_sec"] = (swing_start - trigger_end) / fps
+    if "trigger_energy" in df:
+        trigger_energy = pd.to_numeric(df["trigger_energy"].iloc[trigger_start:trigger_end + 1], errors="coerce").dropna()
+        if len(trigger_energy) > 0:
+            metrics["trigger_energy_area"] = finite_float(trigger_energy.sum() / fps)
+            metrics["trigger_energy_peak"] = finite_float(trigger_energy.max())
+
+    setup_front_foot = median_point(df, setup, "front_foot_x", "front_foot_y")
+    contact_front_foot = point_at(df, contact_idx, "front_foot_x", "front_foot_y")
+    setup_stance_width = metrics["setup_stance_width"]
+    if setup_front_foot is not None and contact_front_foot is not None and setup_stance_width:
+        stride = contact_front_foot - setup_front_foot
+        metrics["stride_length_norm"] = safe_ratio(np.linalg.norm(stride), setup_stance_width)
+        metrics["stride_dx_norm"] = safe_ratio(stride[0], setup_stance_width)
+        metrics["stride_dy_norm"] = safe_ratio(stride[1], setup_stance_width)
+        metrics["stride_angle_deg"] = finite_float(np.degrees(np.arctan2(stride[1], stride[0])))
+
+    front_foot = point_at(df, contact_idx, "front_foot_x", "front_foot_y")
+    back_foot = point_at(df, contact_idx, "back_foot_x", "back_foot_y")
+    contact_head = point_at(df, contact_idx, "tracked_head_x", "tracked_head_y")
+    contact_hip = point_at(df, contact_idx, "hip_midpoint_x", "hip_midpoint_y")
+    contact_stance_width = metric_value(df, contact_idx, "stance_width")
+    if front_foot is not None and back_foot is not None and contact_stance_width:
+        base_min = min(front_foot[0], back_foot[0])
+        base_max = max(front_foot[0], back_foot[0])
+        foot_mid_x = (front_foot[0] + back_foot[0]) / 2.0
+        if contact_head is not None:
+            metrics["head_inside_base"] = bool(base_min <= contact_head[0] <= base_max)
+            metrics["head_base_offset_norm"] = safe_ratio(abs(contact_head[0] - foot_mid_x), contact_stance_width)
+        if contact_hip is not None:
+            metrics["hip_inside_base"] = bool(base_min <= contact_hip[0] <= base_max)
+            metrics["hip_base_offset_norm"] = safe_ratio(abs(contact_hip[0] - foot_mid_x), contact_stance_width)
+
+    if setup_stance_width:
+        search = df.iloc[trigger_start:contact_idx + 1]
+        if "bat_tip_y" in search and not pd.to_numeric(search["bat_tip_y"], errors="coerce").dropna().empty:
+            top_idx = int(pd.to_numeric(search["bat_tip_y"], errors="coerce").idxmin())
+            bat_tip_top = point_at(df, top_idx, "bat_tip_x", "bat_tip_y")
+            hand_top = point_at(df, top_idx, "hand_midpoint_x", "hand_midpoint_y")
+            if bat_tip_top is not None and hand_top is not None:
+                metrics["backlift_height_norm"] = safe_ratio(abs(hand_top[1] - bat_tip_top[1]), setup_stance_width)
+
+            bat_points = []
+            for idx in range(top_idx, contact_idx + 1):
+                point = point_at(df, idx, "bat_tip_x", "bat_tip_y")
+                if point is not None:
+                    bat_points.append(point)
+
+            if len(bat_points) >= 3:
+                start = bat_points[0]
+                end = bat_points[-1]
+                line = end - start
+                line_len = float(np.linalg.norm(line))
+                if line_len > 1e-9:
+                    deviations = [
+                        abs(line[0] * (point[1] - start[1]) - line[1] * (point[0] - start[0])) / line_len / setup_stance_width
+                        for point in bat_points
+                    ]
+                    metrics["swing_straightness_mean"] = finite_float(np.mean(deviations))
+                    metrics["swing_straightness_max"] = finite_float(np.max(deviations))
+
+    setup_shoulder_width = None
+    left_shoulder = median_point(df, setup, "left_shoulder_x", "left_shoulder_y")
+    right_shoulder = median_point(df, setup, "right_shoulder_x", "right_shoulder_y")
+    if left_shoulder is not None and right_shoulder is not None:
+        setup_shoulder_width = finite_float(np.linalg.norm(left_shoulder - right_shoulder))
+    metrics["setup_shoulder_width"] = setup_shoulder_width
+    metrics["stance_to_shoulder_ratio"] = safe_ratio(setup_stance_width, setup_shoulder_width)
+
+    head_ok = metrics["head_inside_base"] is True and finite_float(metrics["head_base_offset_norm"]) is not None
+    hip_ok = metrics["hip_inside_base"] is True and finite_float(metrics["hip_base_offset_norm"]) is not None
+    if head_ok and hip_ok:
+        worst_offset = max(metrics["head_base_offset_norm"], metrics["hip_base_offset_norm"])
+        metrics["balance_label"] = score_label(worst_offset, 0.25, 0.40)
+    else:
+        metrics["balance_label"] = "needs work" if metrics["head_inside_base"] is False or metrics["hip_inside_base"] is False else "unknown"
+    metrics["swing_label"] = score_label(metrics["swing_straightness_mean"], 0.10, 0.20)
+
+    return metrics
+
+
+def batting_consistency_report(metrics):
+    return {
+        "trigger_duration_cv": cv(metric["trigger_duration_sec"] for metric in metrics),
+        "trigger_gap_cv": cv(metric["trigger_to_swing_gap_sec"] for metric in metrics),
+        "trigger_energy_area_cv": cv(metric["trigger_energy_area"] for metric in metrics),
+        "trigger_energy_peak_cv": cv(metric["trigger_energy_peak"] for metric in metrics),
+        "stride_length_cv": cv(metric["stride_length_norm"] for metric in metrics),
+        "stride_dx_cv": cv(metric["stride_dx_norm"] for metric in metrics),
+        "stride_dy_cv": cv(metric["stride_dy_norm"] for metric in metrics),
+        "backlift_height_cv": cv(metric["backlift_height_norm"] for metric in metrics),
+        "swing_straightness_mean_cv": cv(metric["swing_straightness_mean"] for metric in metrics),
+        "stance_ratio_cv": cv(metric["stance_to_shoulder_ratio"] for metric in metrics),
+    }
 
 
 VIDEO_IN = "videos/two-short.mp4"
@@ -817,6 +1033,71 @@ def print_shot_events(events, df):
         )
 
 
+def print_batting_report(events, df, fps):
+    print_shot_events(events, df)
+
+    print()
+    print("Batting report")
+    if len(events) == 0:
+        print("No shots detected.")
+        return
+
+    metrics_by_shot = [
+        batting_metrics_for_event(df, event, fps)
+        for event in events
+    ]
+
+    for shot_idx, metrics in enumerate(metrics_by_shot, start=1):
+        head_movement_label = score_label(metrics["max_head_movement"], 0.15, 0.30)
+        head_knee_label = score_label(metrics["head_over_knee_score"], 0.25, 0.50)
+        stance_ratio = metrics["stance_to_shoulder_ratio"]
+        stance_label = "unknown"
+        if stance_ratio is not None:
+            stance_label = "normal" if 1.0 <= stance_ratio <= 1.5 else "check"
+
+        print(f"Shot {shot_idx}")
+        print(
+            f"  Head: movement={format_metric(metrics['max_head_movement'])} "
+            f"({head_movement_label}), over_knee={format_metric(metrics['head_over_knee_score'])} "
+            f"({head_knee_label})"
+        )
+        print(
+            f"  Trigger: duration={format_metric(metrics['trigger_duration_sec'])}s, "
+            f"gap={format_metric(metrics['trigger_to_swing_gap_sec'])}s, "
+            f"area={format_metric(metrics['trigger_energy_area'])}, "
+            f"peak={format_metric(metrics['trigger_energy_peak'])}"
+        )
+        print(
+            f"  Stride: length={format_metric(metrics['stride_length_norm'])}x stance, "
+            f"dx={format_metric(metrics['stride_dx_norm'])}, "
+            f"dy={format_metric(metrics['stride_dy_norm'])}, "
+            f"angle={format_metric(metrics['stride_angle_deg'])}deg"
+        )
+        print(
+            f"  Balance: head_inside_base={format_bool(metrics['head_inside_base'])}, "
+            f"hip_inside_base={format_bool(metrics['hip_inside_base'])}, "
+            f"head_base_offset={format_metric(metrics['head_base_offset_norm'])}, "
+            f"hip_base_offset={format_metric(metrics['hip_base_offset_norm'])} "
+            f"({metrics['balance_label']})"
+        )
+        print(
+            f"  Swing: backlift_height={format_metric(metrics['backlift_height_norm'])}, "
+            f"straightness_mean={format_metric(metrics['swing_straightness_mean'])}, "
+            f"straightness_max={format_metric(metrics['swing_straightness_max'])} "
+            f"({metrics['swing_label']})"
+        )
+        print(
+            f"  Stance: width={format_metric(metrics['setup_stance_width'])}, "
+            f"shoulders={format_metric(metrics['setup_shoulder_width'])}, "
+            f"stance/shoulders={format_metric(stance_ratio)} ({stance_label})"
+        )
+
+    consistency = batting_consistency_report(metrics_by_shot)
+    print("Consistency")
+    for key, value in consistency.items():
+        print(f"  {key}={format_metric(value)} ({score_label(value, 0.15, 0.30)})")
+
+
 def print_trigger_debug(df, event, fps):
     swing_start = event["swing_start"]
     search_start = max(0, swing_start - int(round(2.0 * fps)))
@@ -896,116 +1177,6 @@ def segment_shots(df, fps):
     return events, df
 
 
-class PointKalmanTracker:
-    """
-    Simple constant-velocity Kalman tracker for a 2D point.
-
-    State:
-        [x, y, vx, vy]
-
-    Measurement:
-        [x, y]
-    """
-
-    def __init__(self, fps, process_noise=35.0, measurement_noise=80.0):
-        self.dt = 1.0 / fps
-        self.kf = cv2.KalmanFilter(4, 2)
-
-        # State transition matrix.
-        # x' = x + vx * dt
-        # y' = y + vy * dt
-        self.kf.transitionMatrix = np.array([
-            [1, 0, self.dt, 0],
-            [0, 1, 0, self.dt],
-            [0, 0, 1, 0],
-            [0, 0, 0, 1],
-        ], dtype=np.float32)
-
-        # Measurement matrix: we observe x and y only.
-        self.kf.measurementMatrix = np.array([
-            [1, 0, 0, 0],
-            [0, 1, 0, 0],
-        ], dtype=np.float32)
-
-        # Process noise: higher = allows faster acceleration/change.
-        self.kf.processNoiseCov = np.eye(4, dtype=np.float32) * process_noise
-
-        # Measurement noise: higher = trust YOLO measurements less.
-        self.base_measurement_noise = measurement_noise
-        self.kf.measurementNoiseCov = np.eye(2, dtype=np.float32) * measurement_noise
-
-        # Initial uncertainty.
-        self.kf.errorCovPost = np.eye(4, dtype=np.float32) * 500.0
-
-        self.initialized = False
-        self.missed_frames = 0
-
-    def initialize(self, x, y):
-        self.kf.statePre = np.array([[x], [y], [0], [0]], dtype=np.float32)
-        self.kf.statePost = np.array([[x], [y], [0], [0]], dtype=np.float32)
-        self.initialized = True
-        self.missed_frames = 0
-
-    def update(self, measurement_xy=None, measurement_conf=0.0):
-        """
-        measurement_xy:
-            np.array([x, y]) or None
-
-        measurement_conf:
-            0.0 to 1.0. Higher means trust the detection more.
-        """
-
-        if not self.initialized:
-            if measurement_xy is None:
-                return None, "not_initialized"
-
-            self.initialize(float(measurement_xy[0]), float(measurement_xy[1]))
-            return measurement_xy.astype(float), "initialized"
-
-        # Always predict first.
-        prediction = self.kf.predict()
-        pred_xy = np.array([
-            float(prediction[0, 0]),
-            float(prediction[1, 0])
-        ])
-
-        if measurement_xy is None:
-            self.missed_frames += 1
-            return pred_xy, "kalman_predict_only"
-
-        measurement_xy = np.array(measurement_xy, dtype=np.float32)
-
-        # Reject obvious jumps. This helps when YOLO briefly locks onto
-        # another person/object or a bad helmet/head estimate.
-        dist = np.linalg.norm(measurement_xy - pred_xy)
-        max_reasonable_jump = 0.18 * max(w, h)
-
-        if dist > max_reasonable_jump and self.missed_frames < 8:
-            self.missed_frames += 1
-            return pred_xy, "kalman_rejected_jump"
-
-        # Adaptive measurement noise:
-        # - high-confidence head keypoints: trust measurement more
-        # - bbox fallback: trust measurement less
-        measurement_conf = float(np.clip(measurement_conf, 0.05, 1.0))
-        adaptive_noise = self.base_measurement_noise / measurement_conf
-        self.kf.measurementNoiseCov = np.eye(2, dtype=np.float32) * adaptive_noise
-
-        corrected = self.kf.correct(np.array([
-            [measurement_xy[0]],
-            [measurement_xy[1]]
-        ], dtype=np.float32))
-
-        self.missed_frames = 0
-
-        corrected_xy = np.array([
-            float(corrected[0, 0]),
-            float(corrected[1, 0])
-        ])
-
-        return corrected_xy, "kalman_corrected"
-
-
 head_tracker = PointKalmanTracker(
     fps=fps,
 
@@ -1013,20 +1184,23 @@ head_tracker = PointKalmanTracker(
     # Higher process_noise = follows quick head movement more aggressively.
     # Higher measurement_noise = smoother but more lag.
     process_noise=45.0,
-    measurement_noise=90.0
+    measurement_noise=90.0,
+    frame_size=(w, h),
 )
 
 bat_tip_tracker = PointKalmanTracker(
     fps=fps,
     process_noise=140.0,
-    measurement_noise=70.0
+    measurement_noise=70.0,
+    frame_size=(w, h),
 )
 
 body_trackers = {
     key: PointKalmanTracker(
         fps=fps,
         process_noise=80.0,
-        measurement_noise=90.0
+        measurement_noise=90.0,
+        frame_size=(w, h),
     )
     for key in BODY_KPTS
 }
@@ -1339,4 +1513,4 @@ print(f"Saved CSV: {CSV_OUT}")
 if DEBUG_TRIGGER:
     for event in shot_events:
         print_trigger_debug(frame_df, event, fps)
-print_shot_events(shot_events, frame_df)
+print_batting_report(shot_events, frame_df, fps)

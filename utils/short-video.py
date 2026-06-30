@@ -1,11 +1,11 @@
 import cv2
 import os
 
-video_path = "videos/two.mov"
-output_path = "videos/two-short.mp4"
+video_path = "videos/three.mov"
+output_path = "videos/three-short.mp4"
 
-beginning_seconds = 3
-end_seconds = 46
+beginning_seconds = 19
+end_seconds = 24
 
 cap = cv2.VideoCapture(video_path)
 
