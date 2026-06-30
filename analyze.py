@@ -3,7 +3,7 @@ import cv2
 import pandas as pd
 import numpy as np
 
-VIDEO_IN = "videos/one.mov"
+VIDEO_IN = "videos/two-short.mp4"
 VIDEO_OUT = "head_and_bat_tracked.mp4"
 CSV_OUT = "head_and_bat_positions.csv"
 
@@ -196,6 +196,199 @@ def draw_named_point(frame, name, xy, radius=5):
         color,
         1
     )
+
+
+def smooth_signal(series):
+    values = pd.to_numeric(series, errors="coerce").fillna(0.0)
+    values = values.rolling(window=5, center=True, min_periods=1).median()
+    return values.rolling(window=5, center=True, min_periods=1).mean()
+
+
+def robust_threshold(values, upper_percentile, iqr_multiplier):
+    values = pd.Series(values).replace([np.inf, -np.inf], np.nan).dropna()
+
+    if len(values) == 0:
+        return 0.0
+
+    p_upper = float(values.quantile(upper_percentile))
+    median = float(values.median())
+    iqr = float(values.quantile(0.75) - values.quantile(0.25))
+    return max(p_upper, median + iqr_multiplier * iqr)
+
+
+def find_swing_peaks(df, fps):
+    if len(df) < 3 or "bat_tip_speed" not in df:
+        return []
+
+    smoothed = smooth_signal(df["bat_tip_speed"])
+    df["bat_tip_speed_smoothed"] = smoothed
+
+    threshold = robust_threshold(smoothed, 0.90, 3.0)
+    candidate_peaks = []
+    speed = smoothed.to_numpy(dtype=float)
+
+    for idx in range(1, len(speed) - 1):
+        if (
+            speed[idx] > threshold
+            and speed[idx] >= speed[idx - 1]
+            and speed[idx] >= speed[idx + 1]
+        ):
+            candidate_peaks.append(idx)
+
+    if len(candidate_peaks) == 0:
+        return []
+
+    min_spacing = max(1, int(round(fps * 1.0)))
+    merged_peaks = []
+
+    for peak_idx in candidate_peaks:
+        if len(merged_peaks) == 0:
+            merged_peaks.append(peak_idx)
+            continue
+
+        previous_peak_idx = merged_peaks[-1]
+        if peak_idx - previous_peak_idx < min_spacing:
+            if speed[peak_idx] > speed[previous_peak_idx]:
+                merged_peaks[-1] = peak_idx
+        else:
+            merged_peaks.append(peak_idx)
+
+    return merged_peaks
+
+
+def first_index_at_or_above(values, start_idx, end_idx, threshold):
+    for idx in range(start_idx, end_idx + 1):
+        if values[idx] >= threshold:
+            return idx
+
+    return None
+
+
+def find_swing_bounds(speed, peak_idx, threshold, fps):
+    sustained_frames = 3
+    search_radius = max(sustained_frames, int(round(fps * 1.5)))
+    start_limit = max(0, peak_idx - search_radius)
+    end_limit = min(len(speed) - 1, peak_idx + search_radius)
+
+    swing_start = start_limit
+    for idx in range(peak_idx - sustained_frames + 1, start_limit - 1, -1):
+        if np.all(speed[idx:idx + sustained_frames] < threshold):
+            next_active_idx = first_index_at_or_above(
+                speed,
+                min(idx + sustained_frames, peak_idx),
+                peak_idx,
+                threshold
+            )
+            swing_start = start_limit if next_active_idx is None else next_active_idx
+            break
+
+    swing_end = end_limit
+    for idx in range(peak_idx, end_limit - sustained_frames + 2):
+        if np.all(speed[idx:idx + sustained_frames] < threshold):
+            swing_end = idx
+            break
+
+    return swing_start, swing_end
+
+
+def find_trigger_bounds(df, swing_start_idx, fps):
+    if swing_start_idx <= 0:
+        return None, None
+
+    sustained_frames = 3
+    search_radius = max(sustained_frames, int(round(fps * 1.5)))
+    start_idx = max(0, swing_start_idx - search_radius)
+    end_idx = swing_start_idx - 1
+
+    front_speed = pd.to_numeric(df["front_foot_speed"], errors="coerce").fillna(0.0)
+    back_speed = pd.to_numeric(df["back_foot_speed"], errors="coerce").fillna(0.0)
+    foot_speed = pd.concat([front_speed, back_speed], axis=1).max(axis=1)
+    window = foot_speed.iloc[start_idx:end_idx + 1]
+
+    if len(window) < sustained_frames:
+        return None, None
+
+    threshold = robust_threshold(window, 0.70, 1.5)
+    window_values = window.to_numpy(dtype=float)
+
+    trigger_start = None
+    for offset in range(0, len(window_values) - sustained_frames + 1):
+        if np.all(window_values[offset:offset + sustained_frames] > threshold):
+            trigger_start = start_idx + offset
+            break
+
+    if trigger_start is None:
+        return None, None
+
+    active_offsets = np.flatnonzero(window_values > threshold)
+    if len(active_offsets) == 0:
+        return None, None
+
+    trigger_end = start_idx + int(active_offsets[-1])
+    if trigger_end >= swing_start_idx:
+        trigger_end = swing_start_idx - 1
+
+    return trigger_start, trigger_end
+
+
+def frame_time_label(df, idx):
+    frame_num = int(df.iloc[idx]["frame"])
+    time_sec = float(df.iloc[idx]["time_sec"])
+    return f"{frame_num} ({time_sec:.2f}s)"
+
+
+def print_shot_events(events, df):
+    for shot_idx, event in enumerate(events, start=1):
+        if event["trigger_start"] is None:
+            trigger_start = "None"
+        else:
+            trigger_start = frame_time_label(df, event["trigger_start"])
+
+        if event["trigger_end"] is None:
+            trigger_end = "None"
+        else:
+            trigger_end = frame_time_label(df, event["trigger_end"])
+
+        print(
+            f"Shot {shot_idx}: "
+            f"trigger_start={trigger_start}, "
+            f"trigger_end={trigger_end}, "
+            f"swing_start={frame_time_label(df, event['swing_start'])}, "
+            f"swing_peak={frame_time_label(df, event['swing_peak'])}, "
+            f"swing_end={frame_time_label(df, event['swing_end'])}"
+        )
+
+
+def segment_shots(df, fps):
+    if len(df) == 0:
+        return []
+
+    peaks = find_swing_peaks(df, fps)
+    if len(peaks) == 0:
+        return []
+
+    speed = df["bat_tip_speed_smoothed"].to_numpy(dtype=float)
+    events = []
+
+    for peak_idx in peaks:
+        peak_speed = float(speed[peak_idx])
+        swing_threshold = max(float(pd.Series(speed).quantile(0.65)), 0.25 * peak_speed)
+        swing_start, swing_end = find_swing_bounds(
+            speed,
+            peak_idx,
+            swing_threshold,
+            fps
+        )
+        trigger_start, trigger_end = find_trigger_bounds(df, swing_start, fps)
+        events.append({
+            "trigger_start": trigger_start,
+            "trigger_end": trigger_end,
+            "swing_start": swing_start,
+            "swing_peak": peak_idx,
+            "swing_end": swing_end,
+        })
+
+    return events
 
 
 class PointKalmanTracker:
@@ -620,7 +813,10 @@ for result in pose_model.predict(
 
 writer.release()
 
-pd.DataFrame(rows).to_csv(CSV_OUT, index=False)
+frame_df = pd.DataFrame(rows)
+shot_events = segment_shots(frame_df.copy(), fps)
+frame_df.to_csv(CSV_OUT, index=False)
 
 print(f"Saved video: {VIDEO_OUT}")
 print(f"Saved CSV: {CSV_OUT}")
+print_shot_events(shot_events, frame_df)
