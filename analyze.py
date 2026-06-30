@@ -123,6 +123,7 @@ def head_metrics_for_event(df, event, fps):
 VIDEO_IN = "videos/two-short.mp4"
 VIDEO_OUT = "head_and_bat_tracked.mp4"
 CSV_OUT = "head_and_bat_positions.csv"
+DEBUG_TRIGGER = False
 
 pose_model = YOLO("yolo26n-pose.pt")
 bat_model = YOLO("best-bat-detector.pt")
@@ -377,6 +378,57 @@ def angle_speed_from_degrees(angle_series, fps):
     return pd.Series(omega, index=angles.index)
 
 
+def zero_series(df):
+    return pd.Series(np.zeros(len(df)), index=df.index)
+
+
+def numeric_series(df, column):
+    if column not in df.columns:
+        return zero_series(df)
+
+    return pd.to_numeric(df[column], errors="coerce")
+
+
+def filled_xy(df, x_col, y_col):
+    x = numeric_series(df, x_col)
+    y = numeric_series(df, y_col)
+
+    x = x.interpolate(limit=5, limit_direction="both")
+    y = y.interpolate(limit=5, limit_direction="both")
+
+    return x.ffill().bfill(), y.ffill().bfill()
+
+
+def xy_speed(df, x_col, y_col, fps):
+    if x_col not in df.columns or y_col not in df.columns:
+        return zero_series(df)
+
+    x, y = filled_xy(df, x_col, y_col)
+    dx = x.diff().fillna(0.0)
+    dy = y.diff().fillna(0.0)
+    return pd.Series(np.sqrt(dx * dx + dy * dy) * fps, index=df.index)
+
+
+def body_scale_series(df):
+    if "body_scale" in df.columns:
+        scale = numeric_series(df, "body_scale")
+    else:
+        shoulder_x = numeric_series(df, "shoulder_midpoint_x")
+        shoulder_y = numeric_series(df, "shoulder_midpoint_y")
+        hip_x = numeric_series(df, "hip_midpoint_x")
+        hip_y = numeric_series(df, "hip_midpoint_y")
+        scale = np.sqrt((shoulder_x - hip_x) ** 2 + (shoulder_y - hip_y) ** 2)
+
+    scale = pd.Series(scale, index=df.index).replace([np.inf, -np.inf], np.nan)
+    scale = scale.interpolate(limit=10, limit_direction="both")
+
+    fallback = scale.median()
+    if pd.isna(fallback) or fallback < 20:
+        fallback = max(50.0, 0.15 * max(w, h))
+
+    return scale.fillna(fallback).clip(lower=20.0)
+
+
 def add_motion_features(df, fps):
     df = df.copy()
 
@@ -424,6 +476,72 @@ def add_motion_features(df, fps):
         + 0.50 * z_angle
     )
     df["movement_energy"] = smooth_signal(df["movement_energy"], window=7)
+
+    return df
+
+
+def add_trigger_features(df, fps):
+    df = df.copy()
+
+    scale = body_scale_series(df)
+    df["body_scale_filled"] = scale
+
+    front_foot_speed = smooth_signal(numeric_series(df, "front_foot_speed"), window=7)
+    back_foot_speed = smooth_signal(numeric_series(df, "back_foot_speed"), window=7)
+    front_knee_speed = smooth_signal(xy_speed(df, "front_knee_x", "front_knee_y", fps), window=7)
+    left_knee_speed = smooth_signal(xy_speed(df, "left_knee_x", "left_knee_y", fps), window=7)
+    right_knee_speed = smooth_signal(xy_speed(df, "right_knee_x", "right_knee_y", fps), window=7)
+    hip_speed = smooth_signal(xy_speed(df, "hip_midpoint_x", "hip_midpoint_y", fps), window=7)
+    hand_speed = smooth_signal(numeric_series(df, "hand_speed"), window=7)
+    bat_tip_speed = smooth_signal(numeric_series(df, "bat_tip_speed"), window=7)
+
+    if all(col in df.columns for col in (
+        "tracked_head_x",
+        "tracked_head_y",
+        "hip_midpoint_x",
+        "hip_midpoint_y",
+    )):
+        head_x, head_y = filled_xy(df, "tracked_head_x", "tracked_head_y")
+        hip_x, hip_y = filled_xy(df, "hip_midpoint_x", "hip_midpoint_y")
+        df["_head_rel_hip_x"] = head_x - hip_x
+        df["_head_rel_hip_y"] = head_y - hip_y
+        head_rel_speed = smooth_signal(xy_speed(df, "_head_rel_hip_x", "_head_rel_hip_y", fps), window=7)
+    else:
+        head_rel_speed = zero_series(df)
+
+    if "stance_width" in df.columns:
+        stance_width = numeric_series(df, "stance_width").interpolate(limit=5, limit_direction="both")
+        stance_change_speed = smooth_signal(stance_width.diff().abs().fillna(0.0) * fps, window=7)
+    else:
+        stance_change_speed = zero_series(df)
+
+    df["trigger_front_foot_norm"] = front_foot_speed / scale
+    df["trigger_back_foot_norm"] = back_foot_speed / scale
+    df["trigger_foot_norm"] = pd.concat([
+        df["trigger_front_foot_norm"],
+        df["trigger_back_foot_norm"],
+    ], axis=1).max(axis=1)
+    df["trigger_knee_norm"] = pd.concat([
+        front_knee_speed / scale,
+        left_knee_speed / scale,
+        right_knee_speed / scale,
+    ], axis=1).max(axis=1)
+    df["trigger_hip_norm"] = hip_speed / scale
+    df["trigger_head_rel_norm"] = head_rel_speed / scale
+    df["trigger_stance_change_norm"] = stance_change_speed / scale
+    df["trigger_hand_norm"] = hand_speed / scale
+    df["trigger_bat_tip_norm"] = bat_tip_speed / scale
+
+    df["trigger_energy"] = (
+        1.00 * robust_z_nonnegative(df["trigger_foot_norm"])
+        + 0.80 * robust_z_nonnegative(df["trigger_knee_norm"])
+        + 0.60 * robust_z_nonnegative(df["trigger_stance_change_norm"])
+        + 0.50 * robust_z_nonnegative(df["trigger_hip_norm"])
+        + 0.40 * robust_z_nonnegative(df["trigger_head_rel_norm"])
+        + 0.35 * robust_z_nonnegative(df["trigger_hand_norm"])
+        + 0.20 * robust_z_nonnegative(df["trigger_bat_tip_norm"])
+    )
+    df["trigger_energy"] = smooth_signal(df["trigger_energy"], window=7)
 
     return df
 
@@ -512,42 +630,165 @@ def find_swing_bounds(energy, peak_idx, low_threshold, fps):
     return swing_start, swing_end
 
 
-def find_trigger_bounds(df, swing_start_idx, fps):
+def find_activity_components(active_mask, start_idx):
+    components = []
+    in_component = False
+    comp_start = None
+
+    for offset, active in enumerate(active_mask):
+        idx = start_idx + offset
+
+        if active and not in_component:
+            in_component = True
+            comp_start = idx
+
+        if not active and in_component:
+            components.append((comp_start, idx - 1))
+            in_component = False
+            comp_start = None
+
+    if in_component:
+        components.append((comp_start, start_idx + len(active_mask) - 1))
+
+    return components
+
+
+def close_small_gaps(active_mask, max_gap_frames):
+    active_mask = np.asarray(active_mask, dtype=bool).copy()
+    i = 0
+    n = len(active_mask)
+
+    while i < n:
+        if active_mask[i]:
+            i += 1
+            continue
+
+        gap_start = i
+        while i < n and not active_mask[i]:
+            i += 1
+        gap_end = i - 1
+
+        left_active = gap_start > 0 and active_mask[gap_start - 1]
+        right_active = gap_end < n - 1 and active_mask[gap_end + 1]
+        if left_active and right_active and gap_end - gap_start + 1 <= max_gap_frames:
+            active_mask[gap_start:gap_end + 1] = True
+
+    return active_mask
+
+
+def find_trigger_bounds_v2(df, swing_start_idx, fps):
     if swing_start_idx <= 0:
         return None, None
 
-    sustained_frames = 3
-    search_radius = max(sustained_frames, int(round(fps * 1.5)))
-    start_idx = max(0, swing_start_idx - search_radius)
-    end_idx = swing_start_idx - 1
+    pre_window_frames = int(round(2.0 * fps))
+    guard_frames = max(1, int(round(0.05 * fps)))
+    search_start = max(0, swing_start_idx - pre_window_frames)
+    search_end = max(search_start, swing_start_idx - guard_frames)
 
-    front_speed = pd.to_numeric(df["front_foot_speed"], errors="coerce").fillna(0.0)
-    back_speed = pd.to_numeric(df["back_foot_speed"], errors="coerce").fillna(0.0)
-    foot_speed = pd.concat([front_speed, back_speed], axis=1).max(axis=1)
-    window = foot_speed.iloc[start_idx:end_idx + 1]
-
-    if len(window) < sustained_frames:
+    if search_end <= search_start + int(0.25 * fps):
         return None, None
 
-    threshold = robust_threshold(window, 0.70, 1.5)
-    window_values = window.to_numpy(dtype=float)
-
-    trigger_start = None
-    for offset in range(0, len(window_values) - sustained_frames + 1):
-        if np.all(window_values[offset:offset + sustained_frames] > threshold):
-            trigger_start = start_idx + offset
-            break
-
-    if trigger_start is None:
+    energy = numeric_series(df, "trigger_energy").fillna(0.0)
+    window = energy.iloc[search_start:search_end + 1]
+    if len(window) < int(0.25 * fps):
         return None, None
 
-    active_offsets = np.flatnonzero(window_values > threshold)
-    if len(active_offsets) == 0:
+    baseline_len = max(5, int(round(0.50 * len(window))))
+    baseline = window.iloc[:baseline_len]
+
+    med = float(baseline.median())
+    mad = float((baseline - med).abs().median())
+
+    if mad < 1e-6:
+        low_threshold = float(window.quantile(0.55))
+        high_threshold = float(window.quantile(0.75))
+    else:
+        low_threshold = med + 0.75 * mad
+        high_threshold = med + 2.00 * mad
+
+    low_threshold = max(low_threshold, float(window.quantile(0.45)))
+    high_threshold = max(high_threshold, float(window.quantile(0.65)))
+
+    active = window.to_numpy(dtype=float) > high_threshold
+    active = close_small_gaps(active, max_gap_frames=max(1, int(round(0.10 * fps))))
+    components = find_activity_components(active, search_start)
+    if len(components) == 0:
         return None, None
 
-    trigger_end = start_idx + int(active_offsets[-1])
-    if trigger_end >= swing_start_idx:
-        trigger_end = swing_start_idx - 1
+    min_duration_frames = max(3, int(round(0.12 * fps)))
+    max_gap_to_swing = int(round(0.60 * fps))
+    valid_components = []
+
+    for comp_start, comp_end in components:
+        duration = comp_end - comp_start + 1
+        gap_to_swing = swing_start_idx - comp_end
+        if duration < min_duration_frames or gap_to_swing > max_gap_to_swing:
+            continue
+
+        local_energy = energy.iloc[comp_start:comp_end + 1]
+        score = float(local_energy.sum()) + 2.0 * float(local_energy.max()) - 0.03 * gap_to_swing
+        valid_components.append((score, comp_start, comp_end))
+
+    if len(valid_components) == 0:
+        for comp_start, comp_end in components:
+            duration = comp_end - comp_start + 1
+            if duration < min_duration_frames:
+                continue
+
+            local_energy = energy.iloc[comp_start:comp_end + 1]
+            score = float(local_energy.sum()) + 2.0 * float(local_energy.max())
+            valid_components.append((score, comp_start, comp_end))
+
+    if len(valid_components) == 0:
+        low_active = window.to_numpy(dtype=float) > low_threshold
+        low_active = close_small_gaps(low_active, max_gap_frames=max(1, int(round(0.15 * fps))))
+        for comp_start, comp_end in find_activity_components(low_active, search_start):
+            duration = comp_end - comp_start + 1
+            if duration < min_duration_frames:
+                continue
+
+            local_energy = energy.iloc[comp_start:comp_end + 1]
+            score = float(local_energy.sum()) + 2.0 * float(local_energy.max())
+            valid_components.append((score, comp_start, comp_end))
+
+    if len(valid_components) == 0:
+        return None, None
+
+    valid_components.sort(reverse=True)
+    _, trigger_start, trigger_end = valid_components[0]
+
+    values = energy.to_numpy(dtype=float)
+    quiet_frames = max(3, int(round(0.12 * fps)))
+
+    idx = trigger_start
+    quiet_count = 0
+    while idx > search_start:
+        if values[idx] < low_threshold:
+            quiet_count += 1
+            if quiet_count >= quiet_frames:
+                trigger_start = idx + quiet_count
+                break
+        else:
+            quiet_count = 0
+        idx -= 1
+
+    idx = trigger_end
+    quiet_count = 0
+    while idx < swing_start_idx - 1:
+        if values[idx] < low_threshold:
+            quiet_count += 1
+            if quiet_count >= quiet_frames:
+                trigger_end = idx - quiet_count + 1
+                break
+        else:
+            quiet_count = 0
+        idx += 1
+
+    trigger_end = min(trigger_end, swing_start_idx - 1)
+    duration = trigger_end - trigger_start + 1
+
+    if duration < min_duration_frames or duration > int(round(1.5 * fps)):
+        return None, None
 
     return trigger_start, trigger_end
 
@@ -591,6 +832,25 @@ def print_shot_events(events, df):
         )
 
 
+def print_trigger_debug(df, event, fps):
+    swing_start = event["swing_start"]
+    search_start = max(0, swing_start - int(round(2.0 * fps)))
+    window = df.iloc[search_start:swing_start + 1]
+
+    print("Trigger debug:")
+    print(f"  swing_start={frame_time_label(df, swing_start)}")
+    print(f"  trigger_start={event['trigger_start']}")
+    print(f"  trigger_end={event['trigger_end']}")
+    print(f"  max_trigger_energy={window['trigger_energy'].max():.3f}")
+    print(f"  median_trigger_energy={window['trigger_energy'].median():.3f}")
+    print(f"  max_foot={window['trigger_foot_norm'].max():.3f}")
+    print(f"  max_knee={window['trigger_knee_norm'].max():.3f}")
+    print(f"  max_hip={window['trigger_hip_norm'].max():.3f}")
+    print(f"  max_head_rel={window['trigger_head_rel_norm'].max():.3f}")
+    print(f"  max_stance_change={window['trigger_stance_change_norm'].max():.3f}")
+    print()
+
+
 def append_non_overlapping_event(events, event, energy):
     if len(events) == 0 or event["swing_start"] > events[-1]["swing_end"]:
         events.append(event)
@@ -606,6 +866,7 @@ def segment_shots(df, fps):
         return [], df
 
     df = add_motion_features(df, fps)
+    df = add_trigger_features(df, fps)
     peaks = find_swing_peaks(df, fps)
     energy_series = pd.Series(df["movement_energy"].to_numpy(dtype=float))
     med = float(energy_series.median())
@@ -638,7 +899,7 @@ def segment_shots(df, fps):
         if duration > int(round(2.5 * fps)):
             continue
 
-        trigger_start, trigger_end = find_trigger_bounds(df, swing_start, fps)
+        trigger_start, trigger_end = find_trigger_bounds_v2(df, swing_start, fps)
         append_non_overlapping_event(events, {
             "trigger_start": trigger_start,
             "trigger_end": trigger_end,
@@ -1090,4 +1351,7 @@ frame_df.to_csv(CSV_OUT, index=False)
 
 print(f"Saved video: {VIDEO_OUT}")
 print(f"Saved CSV: {CSV_OUT}")
+if DEBUG_TRIGGER:
+    for event in shot_events:
+        print_trigger_debug(frame_df, event, fps)
 print_shot_events(shot_events, frame_df)
