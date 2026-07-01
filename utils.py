@@ -1,5 +1,28 @@
 import cv2
 import numpy as np
+import pandas as pd
+
+
+def get_visible_keypoint(kpts, idx, conf_threshold):
+    x, y, conf = kpts[idx]
+
+    if conf <= conf_threshold:
+        return None, float(conf)
+
+    return np.array([x, y], dtype=np.float32), float(conf)
+
+
+def smooth_signal(series, window=7, fill_value=None):
+    values = pd.to_numeric(series, errors="coerce")
+    values = values.interpolate(limit=5, limit_direction="both")
+
+    if fill_value is None:
+        median = values.median()
+        fill_value = 0.0 if pd.isna(median) else median
+
+    values = values.fillna(fill_value)
+    values = values.rolling(window=window, center=True, min_periods=1).median()
+    return values.rolling(window=window, center=True, min_periods=1).mean()
 
 
 class PointKalmanTracker:

@@ -1,9 +1,10 @@
 from ultralytics import YOLO
 import cv2
+import os
 import pandas as pd
 import numpy as np
 
-from utils import PointKalmanTracker
+from utils import PointKalmanTracker, get_visible_keypoint, smooth_signal
 
 
 def finite_float(value):
@@ -478,15 +479,6 @@ def bat_tip_fallback_from_polygon(polygon, elbow_xy):
     return np.mean(polygon[furthest_indices], axis=0)
 
 
-def get_visible_keypoint(kpts, idx):
-    x, y, conf = kpts[idx]
-
-    if conf <= KPT_CONF_THRESHOLD:
-        return None, float(conf)
-
-    return np.array([x, y], dtype=np.float32), float(conf)
-
-
 def midpoint(point_a, point_b):
     if point_a is None or point_b is None:
         return None
@@ -538,19 +530,6 @@ def draw_named_point(frame, name, xy, radius=5):
         color,
         1
     )
-
-
-# cleans up, fills missing gaps, smooths out noisy data
-def smooth_signal(series, window=7):
-    values = pd.to_numeric(series, errors="coerce")  # force numeric data
-    values = values.interpolate(limit=5, limit_direction="both")  # fill missing gaps
-
-    median = values.median()
-    values = values.fillna(0.0 if pd.isna(median) else median)
-
-    values = values.rolling(window=window, center=True, min_periods=1).median()
-    values = values.rolling(window=window, center=True, min_periods=1).mean()
-    return values
 
 
 def robust_threshold(values, upper_percentile, iqr_multiplier):
@@ -1241,7 +1220,7 @@ for result in pose_model.predict(
             box = boxes[person_idx]
 
             for key, kpt_idx in BODY_KPTS.items():
-                xy, conf = get_visible_keypoint(kpts, kpt_idx)
+                xy, conf = get_visible_keypoint(kpts, kpt_idx, KPT_CONF_THRESHOLD)
                 body_points[key] = {
                     "xy": xy,
                     "conf": conf,
@@ -1507,6 +1486,28 @@ writer.release()
 frame_df = pd.DataFrame(rows)
 shot_events, frame_df = segment_shots(frame_df.copy(), fps)
 frame_df.to_csv(CSV_OUT, index=False)
+
+swing_ranges = [(event["swing_start"], event["swing_end"]) for event in shot_events]
+if swing_ranges:
+    cap = cv2.VideoCapture(VIDEO_OUT)
+    temp_out = VIDEO_OUT + ".tmp.mp4"
+    overlay_writer = cv2.VideoWriter(temp_out, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    overlay_frame_idx = 0
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+
+        if any(start <= overlay_frame_idx <= end for start, end in swing_ranges):
+            cv2.putText(frame, "swing", (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
+
+        overlay_writer.write(frame)
+        overlay_frame_idx += 1
+
+    cap.release()
+    overlay_writer.release()
+    os.replace(temp_out, VIDEO_OUT)
 
 print(f"Saved video: {VIDEO_OUT}")
 print(f"Saved CSV: {CSV_OUT}")
