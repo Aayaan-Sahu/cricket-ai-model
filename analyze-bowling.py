@@ -31,6 +31,20 @@ LOWER_BODY_KPTS = {
     "right_knee": 14,
 }
 KPT_CONF_THRESHOLD = 0.35
+LOWER_BODY_CLEAN_CONF_THRESHOLD = 0.35
+LOWER_BODY_CLEAN_POINTS = (
+    "left_hip",
+    "left_knee",
+    "left_ankle",
+    "right_hip",
+    "right_knee",
+    "right_ankle",
+)
+LOWER_BODY_CLEAN_SPIKE_FLOOR_PX = 60.0
+LOWER_BODY_CLEAN_SPIKE_CAP_PX = 120.0
+LOWER_BODY_CLEAN_SPIKE_MAD_MULTIPLIER = 6.0
+LOWER_BODY_CLEAN_INTERPOLATE_LIMIT = 5
+LOWER_BODY_CLEAN_SMOOTH_WINDOW = 3
 POINT_COLORS = {
     "head": (0, 255, 0),
     "left_shoulder": (255, 128, 0),
@@ -112,7 +126,7 @@ def draw_line(frame, a, b):
     )
 
 
-def draw_best_ball_box(frame):
+def detect_best_ball_box(frame):
     result = ball_model.predict(
         source=frame,
         conf=0.25,
@@ -122,25 +136,39 @@ def draw_best_ball_box(frame):
     boxes = result.boxes
 
     if boxes is None or len(boxes) == 0:
-        return None, None, None
+        return None
 
     best_idx = int(np.argmax(boxes.conf.cpu().numpy()))
     x1, y1, x2, y2 = boxes.xyxy[best_idx].cpu().numpy()
     conf = float(boxes.conf[best_idx].item())
-    pt1 = (int(x1), int(y1))
-    pt2 = (int(x2), int(y2))
+    return {
+        "x1": float(x1),
+        "y1": float(y1),
+        "x2": float(x2),
+        "y2": float(y2),
+        "x": float((x1 + x2) / 2),
+        "y": float((y1 + y2) / 2),
+        "conf": conf,
+    }
+
+
+def draw_ball_box(frame, ball_box):
+    if ball_box is None:
+        return
+
+    pt1 = (int(ball_box["x1"]), int(ball_box["y1"]))
+    pt2 = (int(ball_box["x2"]), int(ball_box["y2"]))
 
     cv2.rectangle(frame, pt1, pt2, BALL_COLOR, 2)
     cv2.putText(
         frame,
-        f"ball {conf:.2f}",
+        f"ball {ball_box['conf']:.2f}",
         (pt1[0], max(15, pt1[1] - 7)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
         BALL_COLOR,
         1,
     )
-    return float((x1 + x2) / 2), float((y1 + y2) / 2), conf
 
 
 def joint_angle_deg(a, b, c):
@@ -189,6 +217,153 @@ def point_speed(current_xy, previous_xy):
     return float(np.linalg.norm(current_xy - previous_xy) * fps)
 
 
+def clean_lower_body_pose(frame_df, fps_value=None):
+    if frame_df.empty:
+        return frame_df
+
+    fps_value = 30.0 if fps_value is None else float(fps_value)
+
+    for point in LOWER_BODY_CLEAN_POINTS:
+        x_col = f"{point}_x"
+        y_col = f"{point}_y"
+        conf_col = f"{point}_conf"
+        clean_x_col = f"{point}_clean_x"
+        clean_y_col = f"{point}_clean_y"
+        outlier_col = f"{point}_outlier"
+        interpolated_col = f"{point}_interpolated"
+
+        x = pd.to_numeric(frame_df.get(x_col), errors="coerce")
+        y = pd.to_numeric(frame_df.get(y_col), errors="coerce")
+        conf = pd.to_numeric(frame_df.get(conf_col), errors="coerce").fillna(0.0)
+        invalid = (conf < LOWER_BODY_CLEAN_CONF_THRESHOLD) | x.isna() | y.isna()
+
+        frame_df[clean_x_col] = x.mask(invalid)
+        frame_df[clean_y_col] = y.mask(invalid)
+        frame_df[outlier_col] = invalid
+        frame_df[interpolated_col] = False
+
+    for point in LOWER_BODY_CLEAN_POINTS:
+        clean_x_col = f"{point}_clean_x"
+        clean_y_col = f"{point}_clean_y"
+        outlier_col = f"{point}_outlier"
+
+        x = frame_df[clean_x_col]
+        y = frame_df[clean_y_col]
+        step = np.hypot(x.diff(), y.diff())
+        valid_steps = step.dropna()
+        if valid_steps.empty:
+            continue
+
+        median_step = float(valid_steps.median())
+        mad_step = float((valid_steps - median_step).abs().median())
+        threshold = min(
+            LOWER_BODY_CLEAN_SPIKE_CAP_PX,
+            max(
+                LOWER_BODY_CLEAN_SPIKE_FLOOR_PX,
+                median_step + LOWER_BODY_CLEAN_SPIKE_MAD_MULTIPLIER * mad_step,
+            ),
+        )
+        returns_next = np.hypot(x.shift(-1) - x.shift(1), y.shift(-1) - y.shift(1)) < threshold
+        spike = (step > threshold) & returns_next
+        if not spike.any():
+            continue
+
+        frame_df.loc[spike, outlier_col] = True
+        frame_df.loc[spike, [clean_x_col, clean_y_col]] = np.nan
+
+    for a, b, prefer in [
+        ("left_hip", "left_knee", "left_knee"),
+        ("left_knee", "left_ankle", "left_ankle"),
+        ("right_hip", "right_knee", "right_knee"),
+        ("right_knee", "right_ankle", "right_ankle"),
+    ]:
+        ax = frame_df[f"{a}_clean_x"]
+        ay = frame_df[f"{a}_clean_y"]
+        bx = frame_df[f"{b}_clean_x"]
+        by = frame_df[f"{b}_clean_y"]
+        length = np.hypot(ax - bx, ay - by)
+        valid = length.dropna()
+        if valid.empty:
+            continue
+
+        median_length = float(valid.median())
+        if median_length <= 0:
+            continue
+
+        bad_segment = (length < 0.55 * median_length) | (length > 1.45 * median_length)
+        if prefer.endswith("_ankle"):
+            bad_segment &= ~frame_df[f"{a}_outlier"].astype(bool)
+        if not bad_segment.any():
+            continue
+
+        frame_df.loc[bad_segment, f"{prefer}_outlier"] = True
+        frame_df.loc[bad_segment, [f"{prefer}_clean_x", f"{prefer}_clean_y"]] = np.nan
+
+    for point in LOWER_BODY_CLEAN_POINTS:
+        clean_x_col = f"{point}_clean_x"
+        clean_y_col = f"{point}_clean_y"
+        interpolated_col = f"{point}_interpolated"
+        missing_before = frame_df[clean_x_col].isna() | frame_df[clean_y_col].isna()
+
+        x = frame_df[clean_x_col].interpolate(
+            method="linear",
+            limit=LOWER_BODY_CLEAN_INTERPOLATE_LIMIT,
+            limit_direction="both",
+            limit_area="inside",
+        )
+        y = frame_df[clean_y_col].interpolate(
+            method="linear",
+            limit=LOWER_BODY_CLEAN_INTERPOLATE_LIMIT,
+            limit_direction="both",
+            limit_area="inside",
+        )
+        filled = missing_before & x.notna() & y.notna()
+        valid_after_interpolation = x.notna() & y.notna()
+
+        smoothed_x = x.rolling(
+            window=LOWER_BODY_CLEAN_SMOOTH_WINDOW,
+            center=True,
+            min_periods=1,
+        ).median()
+        smoothed_y = y.rolling(
+            window=LOWER_BODY_CLEAN_SMOOTH_WINDOW,
+            center=True,
+            min_periods=1,
+        ).median()
+        frame_df[clean_x_col] = smoothed_x.where(valid_after_interpolation)
+        frame_df[clean_y_col] = smoothed_y.where(valid_after_interpolation)
+        frame_df[interpolated_col] = filled
+
+    for side in ["left", "right"]:
+        x = frame_df[f"{side}_ankle_clean_x"]
+        y = frame_df[f"{side}_ankle_clean_y"]
+        frame_df[f"{side}_ankle_clean_speed"] = np.hypot(x.diff(), y.diff()) * fps_value
+
+    clean_angles = []
+    for _, row in frame_df.iterrows():
+        needed = [
+            row["left_hip_clean_x"],
+            row["left_hip_clean_y"],
+            row["left_knee_clean_x"],
+            row["left_knee_clean_y"],
+            row["left_ankle_clean_x"],
+            row["left_ankle_clean_y"],
+        ]
+        if pd.isna(needed).any():
+            clean_angles.append(np.nan)
+            continue
+
+        clean_angles.append(
+            joint_angle_deg(
+                [row["left_hip_clean_x"], row["left_hip_clean_y"]],
+                [row["left_knee_clean_x"], row["left_knee_clean_y"]],
+                [row["left_ankle_clean_x"], row["left_ankle_clean_y"]],
+            )
+        )
+    frame_df["left_knee_angle_clean_deg"] = clean_angles
+    return frame_df
+
+
 def movement_start(speed_series):
     values = speed_series.dropna()
     if values.empty:
@@ -220,24 +395,37 @@ def stride_landings(frame_df):
     if frame_df.empty:
         return None, None
 
-    frame_df["right_ankle_speed_smooth"] = smooth_signal(
-        frame_df["right_ankle_speed"],
+    right_speed_col = (
+        "right_ankle_clean_speed"
+        if "right_ankle_clean_speed" in frame_df and not frame_df["right_ankle_clean_speed"].dropna().empty
+        else "right_ankle_speed"
+    )
+    left_speed_col = (
+        "left_ankle_clean_speed"
+        if "left_ankle_clean_speed" in frame_df and not frame_df["left_ankle_clean_speed"].dropna().empty
+        else "left_ankle_speed"
+    )
+    right_smooth_col = f"{right_speed_col}_smooth"
+    left_smooth_col = f"{left_speed_col}_smooth"
+
+    frame_df[right_smooth_col] = smooth_signal(
+        frame_df[right_speed_col],
         window=5,
         fill_value=0.0,
     )
-    frame_df["left_ankle_speed_smooth"] = smooth_signal(
-        frame_df["left_ankle_speed"],
+    frame_df[left_smooth_col] = smooth_signal(
+        frame_df[left_speed_col],
         window=5,
         fill_value=0.0,
     )
 
-    right_start = movement_start(frame_df["right_ankle_speed_smooth"])
-    left_start = movement_start(frame_df["left_ankle_speed_smooth"])
-    right_landing_idx = first_local_minimum(frame_df["right_ankle_speed_smooth"], right_start)
+    right_start = movement_start(frame_df[right_smooth_col])
+    left_start = movement_start(frame_df[left_smooth_col])
+    right_landing_idx = first_local_minimum(frame_df[right_smooth_col], right_start)
     left_search_start = max(
         idx for idx in [left_start, right_landing_idx] if idx is not None
     ) if left_start is not None or right_landing_idx is not None else None
-    left_landing_idx = first_local_minimum(frame_df["left_ankle_speed_smooth"], left_search_start)
+    left_landing_idx = first_local_minimum(frame_df[left_smooth_col], left_search_start)
     return right_landing_idx, left_landing_idx
 
 
@@ -251,18 +439,22 @@ def print_stride_report(frame_df, right_landing_idx, left_landing_idx):
 
     right_landing = frame_df.iloc[right_landing_idx]
     left_landing = frame_df.iloc[left_landing_idx]
+    right_x_col = "right_ankle_clean_x" if "right_ankle_clean_x" in frame_df else "right_ankle_x"
+    right_y_col = "right_ankle_clean_y" if "right_ankle_clean_y" in frame_df else "right_ankle_y"
+    left_x_col = "left_ankle_clean_x" if "left_ankle_clean_x" in frame_df else "left_ankle_x"
+    left_y_col = "left_ankle_clean_y" if "left_ankle_clean_y" in frame_df else "left_ankle_y"
     needed = [
-        right_landing["right_ankle_x"],
-        right_landing["right_ankle_y"],
-        left_landing["left_ankle_x"],
-        left_landing["left_ankle_y"],
+        right_landing[right_x_col],
+        right_landing[right_y_col],
+        left_landing[left_x_col],
+        left_landing[left_y_col],
     ]
     if pd.isna(needed).any():
         print("Could not calculate stride: landing ankle positions are missing.")
         return
 
-    right_xy = np.array([right_landing["right_ankle_x"], right_landing["right_ankle_y"]])
-    left_xy = np.array([left_landing["left_ankle_x"], left_landing["left_ankle_y"]])
+    right_xy = np.array([right_landing[right_x_col], right_landing[right_y_col]])
+    left_xy = np.array([left_landing[left_x_col], left_landing[left_y_col]])
     stride_length = float(np.linalg.norm(left_xy - right_xy))
     stride_time = float((left_landing["frame"] - right_landing["frame"]) / fps)
 
@@ -380,7 +572,13 @@ def print_front_leg_brace_report(frame_df, left_landing_idx):
         if left_landing_idx is None:
             print("Could not calculate front-leg brace: front-foot landing is missing.")
             return
-        if frame_df["left_knee_angle_deg"].dropna().empty:
+        angle_col = (
+            "left_knee_angle_clean_deg"
+            if "left_knee_angle_clean_deg" in frame_df
+            and not frame_df["left_knee_angle_clean_deg"].dropna().empty
+            else "left_knee_angle_deg"
+        )
+        if frame_df[angle_col].dropna().empty:
             print("Could not calculate front-leg brace: left hip/knee/ankle angle data is missing.")
             return
 
@@ -394,8 +592,8 @@ def print_front_leg_brace_report(frame_df, left_landing_idx):
             print("Could not calculate front-leg brace: estimated release frame is missing.")
             return
 
-        landing_angle = frame_df.loc[left_landing_idx, "left_knee_angle_deg"]
-        release_angle = frame_df.loc[release_idx, "left_knee_angle_deg"]
+        landing_angle = frame_df.loc[left_landing_idx, angle_col]
+        release_angle = frame_df.loc[release_idx, angle_col]
         if pd.isna(landing_angle) or pd.isna(release_angle):
             print("Could not calculate front-leg brace: knee angle is missing at landing or release.")
             return
@@ -430,6 +628,117 @@ def print_front_leg_brace_report(frame_df, left_landing_idx):
         print("2D YOLO estimate only; not biomechanical-lab grade.")
 
 
+def row_point(row, point, clean=False):
+    suffix = "_clean" if clean else ""
+    x = row.get(f"{point}{suffix}_x")
+    y = row.get(f"{point}{suffix}_y")
+    if pd.isna(x) or pd.isna(y):
+        return None
+    return np.array([float(x), float(y)])
+
+
+def row_ball_box(row):
+    needed = [
+        row.get("ball_box_x1"),
+        row.get("ball_box_y1"),
+        row.get("ball_box_x2"),
+        row.get("ball_box_y2"),
+        row.get("ball_conf"),
+    ]
+    if pd.isna(needed).any():
+        return None
+    return {
+        "x1": float(row["ball_box_x1"]),
+        "y1": float(row["ball_box_y1"]),
+        "x2": float(row["ball_box_x2"]),
+        "y2": float(row["ball_box_y2"]),
+        "conf": float(row["ball_conf"]),
+    }
+
+
+def render_annotated_video(frame_df):
+    cap = cv2.VideoCapture(VIDEO_IN)
+    if not cap.isOpened():
+        raise SystemExit(f"Could not open input video for rendering: {VIDEO_IN}")
+
+    writer = cv2.VideoWriter(
+        VIDEO_OUT,
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        (w, h),
+    )
+    if not writer.isOpened():
+        cap.release()
+        raise SystemExit(f"Could not open output video: {VIDEO_OUT}")
+
+    frame_idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+
+        if frame_idx < len(frame_df):
+            row = frame_df.iloc[frame_idx]
+            arm_points = {key: row_point(row, key) for key in ARM_KPTS}
+            for a_key, b_key in ARM_LINES:
+                draw_line(frame, arm_points[a_key], arm_points[b_key])
+            for key, xy in arm_points.items():
+                draw_point(frame, key, xy)
+
+            for key in LOWER_BODY_CLEAN_POINTS:
+                radius = 4 if bool(row.get(f"{key}_interpolated", False)) else 5
+                draw_point(frame, key, row_point(row, key, clean=True), radius=radius)
+
+            draw_point(
+                frame,
+                "head",
+                row_point(row, "head"),
+                label=row.get("head_method", "head"),
+                radius=8,
+            )
+            draw_ball_box(frame, row_ball_box(row))
+
+        writer.write(frame)
+        frame_idx += 1
+
+    cap.release()
+    writer.release()
+
+
+def _demo_clean_pose_outlier_check():
+    rows = []
+    knee_y = [10.0, 11.0, 260.0, 13.0, 14.0, 15.0, 16.0]
+    for frame_idx, y in enumerate(knee_y):
+        row = {
+            "frame": frame_idx,
+            "left_hip_x": 0.0,
+            "left_hip_y": 0.0,
+            "left_knee_x": 0.0,
+            "left_knee_y": y,
+            "left_ankle_x": 0.0,
+            "left_ankle_y": 30.0,
+            "right_hip_x": 20.0,
+            "right_hip_y": 0.0,
+            "right_knee_x": 20.0,
+            "right_knee_y": 12.0 + frame_idx,
+            "right_ankle_x": 20.0,
+            "right_ankle_y": 30.0,
+        }
+        for point in LOWER_BODY_CLEAN_POINTS:
+            row[f"{point}_conf"] = 0.9
+        rows.append(row)
+
+    demo_df = clean_lower_body_pose(pd.DataFrame(rows), fps_value=30.0)
+    assert bool(demo_df.loc[2, "left_knee_outlier"])
+    assert bool(demo_df.loc[2, "left_knee_interpolated"])
+    assert abs(float(demo_df.loc[2, "left_knee_clean_y"]) - 12.0) < 1.0
+    assert not pd.isna(demo_df.loc[2, "left_knee_angle_clean_deg"])
+
+
+if __name__ == "__main__":
+    _demo_clean_pose_outlier_check()
+
+
 pose_model = YOLO("yolo26n-pose.pt")
 ball_model = YOLO(BALL_MODEL)
 
@@ -444,15 +753,6 @@ cap.release()
 
 if fps is None or fps <= 1:
     fps = 30.0
-
-writer = cv2.VideoWriter(
-    VIDEO_OUT,
-    cv2.VideoWriter_fourcc(*"mp4v"),
-    fps,
-    (w, h),
-)
-if not writer.isOpened():
-    raise SystemExit(f"Could not open output video: {VIDEO_OUT}")
 
 head_tracker = PointKalmanTracker(
     fps=fps,
@@ -497,7 +797,7 @@ for result in pose_model.predict(
     stream=True,
     verbose=False,
 ):
-    frame = result.orig_img.copy()
+    frame = result.orig_img
     head_xy = None
     head_conf = 0.0
     head_method = "none"
@@ -567,26 +867,7 @@ for result in pose_model.predict(
         )
         tracked_lower_body[key] = tracked_xy
 
-    for a_key, b_key in ARM_LINES:
-        draw_line(frame, tracked_arms[a_key], tracked_arms[b_key])
-
-    for key, xy in tracked_arms.items():
-        draw_point(frame, key, xy)
-
-    for key, xy in tracked_feet.items():
-        draw_point(frame, key, xy)
-
-    for key, xy in tracked_lower_body.items():
-        draw_point(frame, key, xy)
-
-    draw_point(
-        frame,
-        "head",
-        tracked_head,
-        label=f"{head_method} | {kalman_method}",
-        radius=8,
-    )
-    ball_x, ball_y, ball_conf = draw_best_ball_box(frame)
+    ball_box = detect_best_ball_box(frame)
     metrics = right_arm_metrics(tracked_arms)
     left_knee_angle = joint_angle_deg(
         tracked_lower_body["left_hip"],
@@ -598,11 +879,20 @@ for result in pose_model.predict(
         "frame": frame_idx,
         "time_sec": frame_idx / fps,
         **metrics,
-        "ball_x": ball_x,
-        "ball_y": ball_y,
-        "ball_conf": ball_conf,
+        "head_x": None if tracked_head is None else float(tracked_head[0]),
+        "head_y": None if tracked_head is None else float(tracked_head[1]),
+        "head_conf": float(head_conf),
+        "head_method": head_method,
+        "head_kalman_method": kalman_method,
+        "ball_x": None if ball_box is None else ball_box["x"],
+        "ball_y": None if ball_box is None else ball_box["y"],
+        "ball_conf": None if ball_box is None else ball_box["conf"],
+        "ball_box_x1": None if ball_box is None else ball_box["x1"],
+        "ball_box_y1": None if ball_box is None else ball_box["y1"],
+        "ball_box_x2": None if ball_box is None else ball_box["x2"],
+        "ball_box_y2": None if ball_box is None else ball_box["y2"],
     }
-    for key in ["right_shoulder", "right_elbow", "right_wrist"]:
+    for key in ARM_KPTS:
         xy = tracked_arms[key]
         row[f"{key}_x"] = None if xy is None else float(xy[0])
         row[f"{key}_y"] = None if xy is None else float(xy[1])
@@ -619,8 +909,8 @@ for result in pose_model.predict(
     wrist = tracked_arms["right_wrist"]
     row["ball_wrist_distance"] = (
         None
-        if wrist is None or ball_x is None
-        else float(np.linalg.norm(np.array([ball_x, ball_y]) - np.array(wrist, dtype=float)))
+        if wrist is None or ball_box is None
+        else float(np.linalg.norm(np.array([ball_box["x"], ball_box["y"]]) - np.array(wrist, dtype=float)))
     )
     for key in ["right_ankle", "left_ankle"]:
         xy = tracked_feet[key]
@@ -630,19 +920,17 @@ for result in pose_model.predict(
         row[f"{key}_speed"] = point_speed(xy, previous_feet[key])
         previous_feet[key] = None if xy is None else np.array(xy, dtype=np.float32)
     rows.append(row)
-
-    writer.write(frame)
     frame_idx += 1
 
-writer.release()
-
 frame_df = pd.DataFrame(rows)
+frame_df = clean_lower_body_pose(frame_df, fps)
 frame_df["estimated_release_frame"] = None
 right_landing_idx, left_landing_idx = stride_landings(frame_df)
 print_stride_report(frame_df, right_landing_idx, left_landing_idx)
 print_arm_straightness_report(frame_df)
 print_front_leg_brace_report(frame_df, left_landing_idx)
 frame_df.to_csv(CSV_OUT, index=False)
+render_annotated_video(frame_df)
 
 print(f"Saved video: {VIDEO_OUT}")
 print(f"Saved CSV: {CSV_OUT}")
