@@ -40,11 +40,11 @@ LOWER_BODY_CLEAN_POINTS = (
     "right_knee",
     "right_ankle",
 )
-LOWER_BODY_CLEAN_SPIKE_FLOOR_PX = 60.0
-LOWER_BODY_CLEAN_SPIKE_CAP_PX = 120.0
-LOWER_BODY_CLEAN_SPIKE_MAD_MULTIPLIER = 6.0
+LOWER_BODY_CLEAN_MAD_WINDOW = 7
+LOWER_BODY_CLEAN_MAD_MULTIPLIER = 6.0
+LOWER_BODY_CLEAN_MAD_FLOOR_PX = 30.0
 LOWER_BODY_CLEAN_INTERPOLATE_LIMIT = 5
-LOWER_BODY_CLEAN_SMOOTH_WINDOW = 3
+LOWER_BODY_CLEAN_SAVGOL_COEFFS = np.array([-3.0, 12.0, 17.0, 12.0, -3.0]) / 35.0
 POINT_COLORS = {
     "head": (0, 255, 0),
     "left_shoulder": (255, 128, 0),
@@ -217,6 +217,61 @@ def point_speed(current_xy, previous_xy):
     return float(np.linalg.norm(current_xy - previous_xy) * fps)
 
 
+def rolling_mad_point_outliers(x, y):
+    med_x = x.rolling(
+        window=LOWER_BODY_CLEAN_MAD_WINDOW,
+        center=True,
+        min_periods=3,
+    ).median()
+    med_y = y.rolling(
+        window=LOWER_BODY_CLEAN_MAD_WINDOW,
+        center=True,
+        min_periods=3,
+    ).median()
+    residual = np.hypot(x - med_x, y - med_y)
+    local_median = residual.rolling(
+        window=LOWER_BODY_CLEAN_MAD_WINDOW,
+        center=True,
+        min_periods=3,
+    ).median()
+    local_mad = (residual - local_median).abs().rolling(
+        window=LOWER_BODY_CLEAN_MAD_WINDOW,
+        center=True,
+        min_periods=3,
+    ).median()
+    threshold = np.maximum(
+        LOWER_BODY_CLEAN_MAD_FLOOR_PX,
+        local_median + LOWER_BODY_CLEAN_MAD_MULTIPLIER * 1.4826 * local_mad.fillna(0.0),
+    )
+    return residual > threshold
+
+
+def savitzky_golay_smooth(series):
+    values = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    result = np.full(len(values), np.nan)
+    valid = ~np.isnan(values)
+    coeffs = LOWER_BODY_CLEAN_SAVGOL_COEFFS
+    radius = len(coeffs) // 2
+
+    start = 0
+    while start < len(values):
+        while start < len(values) and not valid[start]:
+            start += 1
+        end = start
+        while end < len(values) and valid[end]:
+            end += 1
+
+        segment = values[start:end]
+        if len(segment) < len(coeffs):
+            result[start:end] = segment
+        else:
+            padded = np.pad(segment, radius, mode="edge")
+            result[start:end] = np.convolve(padded, coeffs, mode="valid")
+        start = end
+
+    return pd.Series(result, index=series.index)
+
+
 def clean_lower_body_pose(frame_df, fps_value=None):
     if frame_df.empty:
         return frame_df
@@ -249,27 +304,12 @@ def clean_lower_body_pose(frame_df, fps_value=None):
 
         x = frame_df[clean_x_col]
         y = frame_df[clean_y_col]
-        step = np.hypot(x.diff(), y.diff())
-        valid_steps = step.dropna()
-        if valid_steps.empty:
+        mad_outlier = rolling_mad_point_outliers(x, y)
+        if not mad_outlier.any():
             continue
 
-        median_step = float(valid_steps.median())
-        mad_step = float((valid_steps - median_step).abs().median())
-        threshold = min(
-            LOWER_BODY_CLEAN_SPIKE_CAP_PX,
-            max(
-                LOWER_BODY_CLEAN_SPIKE_FLOOR_PX,
-                median_step + LOWER_BODY_CLEAN_SPIKE_MAD_MULTIPLIER * mad_step,
-            ),
-        )
-        returns_next = np.hypot(x.shift(-1) - x.shift(1), y.shift(-1) - y.shift(1)) < threshold
-        spike = (step > threshold) & returns_next
-        if not spike.any():
-            continue
-
-        frame_df.loc[spike, outlier_col] = True
-        frame_df.loc[spike, [clean_x_col, clean_y_col]] = np.nan
+        frame_df.loc[mad_outlier, outlier_col] = True
+        frame_df.loc[mad_outlier, [clean_x_col, clean_y_col]] = np.nan
 
     for a, b, prefer in [
         ("left_hip", "left_knee", "left_knee"),
@@ -320,16 +360,8 @@ def clean_lower_body_pose(frame_df, fps_value=None):
         filled = missing_before & x.notna() & y.notna()
         valid_after_interpolation = x.notna() & y.notna()
 
-        smoothed_x = x.rolling(
-            window=LOWER_BODY_CLEAN_SMOOTH_WINDOW,
-            center=True,
-            min_periods=1,
-        ).median()
-        smoothed_y = y.rolling(
-            window=LOWER_BODY_CLEAN_SMOOTH_WINDOW,
-            center=True,
-            min_periods=1,
-        ).median()
+        smoothed_x = savitzky_golay_smooth(x)
+        smoothed_y = savitzky_golay_smooth(y)
         frame_df[clean_x_col] = smoothed_x.where(valid_after_interpolation)
         frame_df[clean_y_col] = smoothed_y.where(valid_after_interpolation)
         frame_df[interpolated_col] = filled
