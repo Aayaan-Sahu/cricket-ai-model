@@ -9,9 +9,10 @@ wheels/
 # Virtual environments
 .venv
 
-videos/
+/videos/
 
 
 *.mp4
 
-.DS_Store
+**/.DS_Store
+/bat-yolo/
