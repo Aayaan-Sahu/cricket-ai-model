@@ -22,7 +22,7 @@ from cricket_analysis.bowling_metrics import (
     landing_point,
     stride_landings,
 )
-from cricket_analysis.calibration import estimate_px_per_cm, to_cm
+from cricket_analysis.calibration import estimate_px_per_cm, to_cm, to_frac_height
 from cricket_analysis.common import joint_angle_deg
 from cricket_analysis.models import BALL_WEIGHTS, POSE_WEIGHTS, load_model
 from cricket_analysis.tracking import PointKalmanTracker, get_visible_keypoint
@@ -386,8 +386,36 @@ def _drop_none(mapping):
     return {key: value for key, value in mapping.items() if value is not None}
 
 
+def _stride_payload(stride_px, time_sec, calibration):
+    """Delivery-stride block. length_frac_height is the fraction-of-height
+    copy the session consistency page pools across a session's deliveries
+    (nextxi lib/session-consistency.ts)."""
+    return _drop_none({
+        "length_px": round(stride_px, 1),
+        "length_cm": to_cm(stride_px, calibration),
+        "length_frac_height": to_frac_height(stride_px, calibration),
+        "time_sec": time_sec,
+    })
+
+
+def _release_payload(release_height_px, calibration):
+    """Release block from the wrist-above-ground measurement; the frac-height
+    copy pools on the session page like the stride's."""
+    return _drop_none({
+        "height_px": round(release_height_px, 1),
+        "height_cm": to_cm(release_height_px, calibration),
+        "height_frac_height": to_frac_height(release_height_px, calibration),
+    })
+
+
 def analyze_bowling(video_path, *, height_cm=None, handedness="right"):
-    """Analyze a single-delivery bowling clip; return the report payload dict."""
+    """Analyze a single-delivery bowling clip; return the report payload dict.
+
+    The session consistency page also lists delivery.run_up.distance_frac_height
+    and delivery.follow_through.distance_frac_height; the pipeline doesn't
+    measure a run-up or follow-through yet, so those blocks have no producer
+    and are never emitted.
+    """
     sides = _sides(handedness)
     frame_df, info = extract_bowling_frames(video_path, handedness=handedness)
     coverage = bowling_coverage(frame_df)
@@ -426,23 +454,17 @@ def analyze_bowling(video_path, *, height_cm=None, handedness="right"):
     front_point = landing_point(frame_df, front_landing_idx, sides["front_ankle"])
     if back_point is not None and front_point is not None:
         stride_px = float(np.linalg.norm(front_point - back_point))
-        stride = _drop_none({
-            "length_px": round(stride_px, 1),
-            "length_cm": to_cm(stride_px, calibration),
-            "time_sec": (
-                None
-                if back_landing_idx is None or front_landing_idx is None
-                else round((front_landing_idx - back_landing_idx) / info["fps"], 3)
-            ),
-        })
+        stride_time_sec = (
+            None
+            if back_landing_idx is None or front_landing_idx is None
+            else round((front_landing_idx - back_landing_idx) / info["fps"], 3)
+        )
+        stride = _stride_payload(stride_px, stride_time_sec, calibration)
 
     release = {}
     release_height_px = _release_height_px(frame_df, release_idx, sides)
     if release_height_px is not None:
-        release = _drop_none({
-            "height_px": round(release_height_px, 1),
-            "height_cm": to_cm(release_height_px, calibration),
-        })
+        release = _release_payload(release_height_px, calibration)
 
     brace = front_leg_brace_metrics(
         frame_df, front_landing_idx, release_idx, sides["front"]
