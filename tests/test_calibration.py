@@ -5,6 +5,7 @@ from cricket_analysis.calibration import (
     HEAD_TO_ANKLE_FRACTION,
     estimate_px_per_cm,
     to_cm,
+    to_frac_height,
 )
 
 
@@ -76,3 +77,14 @@ def test_to_cm():
     assert to_cm(None, calibration) is None
     assert to_cm(50.0, None) is None
     assert to_cm(33.3, calibration, decimals=2) == 6.66
+
+
+def test_to_frac_height():
+    # 175 cm at 5 px/cm -> standing height is 875 px.
+    calibration = {"height_cm": 175.0, "px_per_cm": 5.0}
+    assert to_frac_height(87.5, calibration) == 0.1
+    assert to_frac_height(120.0, calibration) == 0.1371
+    assert to_frac_height(None, calibration) is None
+    assert to_frac_height(87.5, None) is None
+    # px_per_cm alone isn't enough — the height is the normalizer.
+    assert to_frac_height(87.5, {"px_per_cm": 5.0}) is None

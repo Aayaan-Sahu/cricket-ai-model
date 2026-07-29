@@ -98,3 +98,17 @@ def to_cm(value_px, calibration, decimals=1):
     if not px_per_cm:
         return None
     return round(float(value_px) / px_per_cm, decimals)
+
+
+def to_frac_height(value_px, calibration, decimals=4):
+    """Convert a pixel measurement to a fraction of the player's standing
+    height (value_px / (height_cm * px_per_cm)), or None without calibration.
+    These scale-free scalars are what the platform's session consistency page
+    pools across a session's videos (nextxi lib/session-consistency.ts)."""
+    if value_px is None or calibration is None:
+        return None
+    px_per_cm = calibration.get("px_per_cm")
+    height_cm = calibration.get("height_cm")
+    if not px_per_cm or not height_cm:
+        return None
+    return round(float(value_px) / (float(px_per_cm) * float(height_cm)), decimals)

@@ -270,7 +270,9 @@ def _head_stability_px(metric):
     """head_stability is stored in stance-width units; recover pixels so the
     cross-shot CV isn't distorted by per-shot stance-width differences. Any
     constant divisor (like player height) cancels out of a CV, so this equals
-    the CV of head stability as a fraction of height."""
+    the CV of head stability as a fraction of height. Also the px basis for
+    the per-shot head_stability_frac_height field (batting._shot_payload), so
+    the field and this CV agree."""
     stability = metric.get("head_stability")
     stance_width = metric.get("setup_stance_width")
     if stability is None or stance_width is None:

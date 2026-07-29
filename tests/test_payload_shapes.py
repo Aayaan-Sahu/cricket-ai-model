@@ -8,12 +8,20 @@ The renderer contract (components/batting-report.tsx / bowling-report.tsx):
   trigger.gap_to_swing_sec, plus consistency.*_cv and calibration.height_cm.
 - bowling detection key: `delivery` object with front_knee_brace, stride,
   release, events.
+
+The session consistency page (nextxi lib/session-consistency.ts) additionally
+pools fraction-of-height scalars across a session's videos: per shot
+front_foot_stride.stride_length_frac_height, back_foot_depth.depth_frac_height
+and head.head_stability_frac_height; per delivery stride.length_frac_height
+and release.height_frac_height. Like the cm fields, they exist only with
+calibration.
 """
 
 import numpy as np
 
 from cricket_analysis.batting import _shot_payload
 from cricket_analysis.batting_metrics import batting_consistency_report
+from cricket_analysis.bowling import _release_payload, _stride_payload
 from cricket_analysis.run_one import jsonable
 
 RENDERER_CONSISTENCY_FIELDS = [
@@ -86,15 +94,26 @@ def test_shot_payload_has_renderer_fields_with_calibration():
     assert shot["swing"]["swing_label"] == "good"
     assert shot["trigger"]["gap_to_swing_sec"] == 0.20
     assert shot["swing"]["backlift_height_cm"] == 16.0
+    # Fractions of standing height (875 px at 175 cm * 5 px/cm) — the session
+    # consistency scalars.
+    assert shot["front_foot_stride"]["stride_length_frac_height"] == 0.1371
+    assert shot["back_foot_depth"]["depth_frac_height"] == 0.0457
+    # head_stability 0.05 * stance width 100 px = 5 px — the same px basis as
+    # the head_stability_frac_height_cv consistency key.
+    assert shot["head"]["head_stability_frac_height"] == 0.0057
 
 
 def test_shot_payload_degrades_without_calibration():
     shot = jsonable(_shot_payload(_metrics(), EVENT, None))
 
-    # No cm fields, but normalized measurements and labels survive.
+    # No cm or frac-of-height fields, but normalized measurements and labels
+    # survive.
     assert "stride_length_cm" not in shot["front_foot_stride"]
+    assert "stride_length_frac_height" not in shot["front_foot_stride"]
     assert shot["front_foot_stride"]["stride_length_norm"] == 1.2
     assert "depth_cm" not in shot["back_foot_depth"]
+    assert "depth_frac_height" not in shot["back_foot_depth"]
+    assert "head_stability_frac_height" not in shot["head"]
     assert shot["head"]["head_movement_label"] == "good"
 
 
@@ -122,6 +141,30 @@ def test_consistency_report_covers_renderer_fields():
         assert field in consistency, field
         assert consistency[field] is not None, field
         assert consistency[field] >= 0.0
+
+
+def test_bowling_stride_and_release_have_frac_height_with_calibration():
+    stride = jsonable(_stride_payload(250.0, 0.12, CALIBRATION))
+    assert stride == {
+        "length_px": 250.0,
+        "length_cm": 50.0,
+        # 250 px of the 875-px standing height.
+        "length_frac_height": 0.2857,
+        "time_sec": 0.12,
+    }
+
+    release = jsonable(_release_payload(700.0, CALIBRATION))
+    assert release == {
+        "height_px": 700.0,
+        "height_cm": 140.0,
+        "height_frac_height": 0.8,
+    }
+
+
+def test_bowling_stride_and_release_degrade_without_calibration():
+    # Only the raw px measurements survive; cm and frac-of-height drop out.
+    assert jsonable(_stride_payload(250.0, None, None)) == {"length_px": 250.0}
+    assert jsonable(_release_payload(700.0, None)) == {"height_px": 700.0}
 
 
 def test_jsonable_strips_numpy_and_nan():

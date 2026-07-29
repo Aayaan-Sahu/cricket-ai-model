@@ -13,11 +13,12 @@ import pandas as pd
 import cv2
 
 from cricket_analysis.batting_metrics import (
+    _head_stability_px,
     batting_consistency_report,
     batting_metrics_for_event,
     segment_shots,
 )
-from cricket_analysis.calibration import estimate_px_per_cm, to_cm
+from cricket_analysis.calibration import estimate_px_per_cm, to_cm, to_frac_height
 from cricket_analysis.common import finite_float, midpoint, point_distance, score_label
 from cricket_analysis.models import BAT_WEIGHTS, POSE_WEIGHTS, load_model
 from cricket_analysis.tracking import PointKalmanTracker, get_visible_keypoint
@@ -526,6 +527,10 @@ def _shot_payload(metrics, event, calibration):
         "max_head_movement_cm": stance_units_to_cm(metrics.get("max_head_movement")),
         "max_head_movement_norm": finite_float(metrics.get("max_head_movement")),
         "head_stability_norm": finite_float(metrics.get("head_stability")),
+        # Fraction of standing height — the session consistency page pools
+        # these across a session's videos (nextxi lib/session-consistency.ts).
+        # Same px basis as the head_stability_frac_height_cv consistency key.
+        "head_stability_frac_height": to_frac_height(_head_stability_px(metrics), calibration),
         "head_over_knee_norm": finite_float(metrics.get("head_over_knee_score")),
         # Thresholds as in the prototype's report printer (provenance still
         # open — docs/MODEL-STATUS.md Q7).
@@ -539,12 +544,14 @@ def _shot_payload(metrics, event, calibration):
 
     front_foot_stride = {
         "stride_length_cm": to_cm(metrics.get("stride_length_px"), calibration),
+        "stride_length_frac_height": to_frac_height(metrics.get("stride_length_px"), calibration),
         "stride_length_norm": finite_float(metrics.get("stride_length_norm")),
         "stride_angle_deg": finite_float(metrics.get("stride_angle_deg")),
     }
 
     back_foot_depth = {
         "depth_cm": to_cm(metrics.get("back_foot_depth_px"), calibration),
+        "depth_frac_height": to_frac_height(metrics.get("back_foot_depth_px"), calibration),
     }
 
     balance = {
