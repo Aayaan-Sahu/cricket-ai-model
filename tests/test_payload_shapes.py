@@ -91,7 +91,15 @@ def test_shot_payload_has_renderer_fields_with_calibration():
     assert shot["head"]["head_movement_label"] == "good"
     assert shot["head"]["head_over_knee_label"] == "good"
     assert shot["balance"]["balance_label"] == "good"
+    # The offsets behind the label, so the platform can score balance on a
+    # continuous scale (nextxi lib/report-scores.ts).
+    assert shot["balance"]["head_base_offset_norm"] == 0.1
+    assert shot["balance"]["hip_base_offset_norm"] == 0.1
+    assert shot["balance"]["worst_base_offset_norm"] == 0.1
     assert shot["swing"]["swing_label"] == "good"
+    # swing_straightness_mean is in stance-width units like max_head_movement:
+    # 0.08 * 100 px = 8 px = 1.6 cm.
+    assert shot["swing"]["swing_deviation_cm"] == 1.6
     assert shot["trigger"]["gap_to_swing_sec"] == 0.20
     assert shot["swing"]["backlift_height_cm"] == 16.0
     # Fractions of standing height (875 px at 175 cm * 5 px/cm) — the session
@@ -114,7 +122,19 @@ def test_shot_payload_degrades_without_calibration():
     assert "depth_cm" not in shot["back_foot_depth"]
     assert "depth_frac_height" not in shot["back_foot_depth"]
     assert "head_stability_frac_height" not in shot["head"]
+    assert "swing_deviation_cm" not in shot["swing"]
     assert shot["head"]["head_movement_label"] == "good"
+    # Normalised balance offsets don't need calibration.
+    assert shot["balance"]["worst_base_offset_norm"] == 0.1
+
+
+def test_balance_offsets_drop_when_unmeasured():
+    shot = jsonable(_shot_payload(_metrics(head_base_offset_norm=None, hip_base_offset_norm=0.3),
+                                  EVENT, CALIBRATION))
+    assert "head_base_offset_norm" not in shot["balance"]
+    assert shot["balance"]["hip_base_offset_norm"] == 0.3
+    # The worst offset needs both, like the label does.
+    assert "worst_base_offset_norm" not in shot["balance"]
 
 
 def test_unknown_labels_are_dropped():
