@@ -523,6 +523,11 @@ def _shot_payload(metrics, event, calibration):
             return None
         return to_cm(value_norm * stance_width, calibration, decimals)
 
+    def stance_units_to_frac_height(value_norm):
+        if value_norm is None or stance_width is None:
+            return None
+        return to_frac_height(value_norm * stance_width, calibration)
+
     head = {
         "max_head_movement_cm": stance_units_to_cm(metrics.get("max_head_movement")),
         "max_head_movement_norm": finite_float(metrics.get("max_head_movement")),
@@ -531,6 +536,7 @@ def _shot_payload(metrics, event, calibration):
         # these across a session's videos (nextxi lib/session-consistency.ts).
         # Same px basis as the head_stability_frac_height_cv consistency key.
         "head_stability_frac_height": to_frac_height(_head_stability_px(metrics), calibration),
+        "max_head_movement_frac_height": stance_units_to_frac_height(metrics.get("max_head_movement")),
         "head_over_knee_norm": finite_float(metrics.get("head_over_knee_score")),
         # Thresholds as in the prototype's report printer (provenance still
         # open — docs/MODEL-STATUS.md Q7).

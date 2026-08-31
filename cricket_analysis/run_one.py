@@ -38,6 +38,23 @@ def jsonable(value):
     return value
 
 
+DEFAULT_HEIGHT_CM = 175
+
+
+def attach_pro_reference(payload, height_cm):
+    """Best-effort: attach pro-comparison rows under payload["pro_reference"],
+    kept separate from `measurements[]` (see pro_reference.py). Never fails
+    the analysis — a missing reference set just means no comparison ships."""
+    try:
+        import pro_reference
+
+        rows = pro_reference.build_measurements(payload, height_cm or DEFAULT_HEIGHT_CM)
+        if rows:
+            payload["pro_reference"] = rows
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Analyze one cricket technique video.")
     parser.add_argument("--video", required=True, help="Path to the video file")
@@ -64,6 +81,7 @@ def main():
             payload = analyze_batting(
                 args.video, height_cm=args.height_cm, handedness=args.handedness
             )
+            attach_pro_reference(payload, args.height_cm)
         else:
             payload = analyze_bowling(
                 args.video, height_cm=args.height_cm, handedness=args.handedness

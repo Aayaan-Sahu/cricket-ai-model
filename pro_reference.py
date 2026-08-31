@@ -1,11 +1,14 @@
-"""Turn a batting payload into v3 `measurements[]` rows carrying pro percentiles.
+"""Turn a batting payload into pro-comparison rows: the player's value, the
+pro band, and where they land in it, for each metric a comparison exists for.
 
 The reference set (pro/reference_batting.json) never leaves this repo. The
-worker resolves the comparison per video and ships only the resolved numbers —
-the player's value, the pro band, and where they land in it — inside the report
-payload. See docs/pro-reference-batting.md §6.
+worker resolves the comparison per video and ships only the resolved numbers
+inside the report payload, under `pro_reference` — kept separate from
+`measurements[]` so the platform's own session-derived rows (progress notes,
+focus/drill card) still compute; the platform merges these onto matching
+rows by key. See docs/pro-reference-batting.md §6.
 
-Deliberately thin: it emits the measurements we can actually support and
+Deliberately thin: it emits the comparisons we can actually support and
 nothing else. No prose, no scores, no drills. A metric appears only when both
 sides have a real number for it.
 """
@@ -26,14 +29,12 @@ _REFERENCE = None
 _REFERENCE_LOADED = False
 
 
-def load_reference(model_version):
-    """The reference set, or None when it is missing or was built by a
-    different analyser version.
+def load_reference():
+    """The reference set, or None when it is missing.
 
-    A percentile compares two numbers produced by the same code. If the
-    analyser has moved on, every pro sample measures a different quantity, so we
-    emit no percentiles at all rather than confident nonsense — reports still
-    deliver, just without the pro comparison.
+    No longer gated on the analyser's model_version: the pipeline's version
+    string is git-SHA-pinned and would otherwise go stale on every commit,
+    and the reference set is expected to grow independently of it.
     """
     global _REFERENCE, _REFERENCE_LOADED
     if _REFERENCE_LOADED:
@@ -47,10 +48,6 @@ def load_reference(model_version):
         # alongside the analyser.
         print(f"[pro_reference] no usable reference set at {REFERENCE_PATH} ({exc}); "
               f"reports will carry no percentiles")
-        return None
-    if reference.get("model_version") != model_version:
-        print(f"[pro_reference] ignoring {REFERENCE_PATH}: built by "
-              f"{reference.get('model_version')!r}, analyser is {model_version!r}")
         return None
     # Only a successful load is cached. Caching the failure would mean a
     # long-running worker that started before the file existed never picks it up.
@@ -81,9 +78,15 @@ def _display(unit, height_cm):
     return 1.0, "", 2
 
 
-def build_measurements(payload, height_cm, model_version):
-    """v3 `measurements[]` for one analysed video. Empty when nothing qualifies."""
-    reference = load_reference(model_version)
+def build_measurements(payload, height_cm):
+    """Pro-comparison rows for one analysed video. Empty when nothing qualifies.
+
+    Shaped like v3 `measurements[]` entries (same `reference`/`percentile`
+    fields the frontend already renders), but callers attach these to the
+    platform's own metric rows under a separate payload key rather than
+    shipping them as `measurements[]` directly — see docs/pro-reference-batting.md.
+    """
+    reference = load_reference()
     shots = payload.get("shots") or []
     if not reference or not shots:
         return []
@@ -93,7 +96,7 @@ def build_measurements(payload, height_cm, model_version):
     shot_type = SHOT_TYPE_LABELS.get(
         population["shot_type"], population["shot_type"].replace("_", " ")
     )
-    source = f"{reference['reference_version']} ({model_version})"
+    source = reference["reference_version"]
 
     measurements = []
     for key, spec in METRICS.items():
@@ -116,11 +119,7 @@ def build_measurements(payload, height_cm, model_version):
         if percentile is None:
             continue
 
-        # The label states the population and its size in the row itself, so a
-        # reader can never mistake eight shots by two batters for a benchmark.
-        # It counts *this metric's* usable shots, not the corpus total, because
-        # they differ whenever a shot failed to produce one of the values.
-        label = f"{shot_type} · {metric['n_players']} pro players, {metric['n_shots']} shots"
+        label = shot_type
 
         factor, unit, decimals = _display(spec["unit"], height_cm)
         band = [
