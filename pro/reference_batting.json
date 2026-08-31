@@ -1,0 +1,273 @@
+{
+  "reference_version": "batting-pro-2026-08-a",
+  "model_version": "api-batting-v1",
+  "discipline": "batting",
+  "population": {
+    "shot_type": "front_foot_drive",
+    "handedness": [
+      "RIGHT"
+    ],
+    "players": 2,
+    "player_codes": [
+      "RS",
+      "SRT"
+    ],
+    "clips": [
+      "rs-nets-1",
+      "srt-indoor-1",
+      "srt-indoor-2",
+      "srt-indoor-3",
+      "srt-outdoor-1",
+      "srt-outdoor-2",
+      "srt-outdoor-3",
+      "srt-outdoor-4"
+    ],
+    "shots": 8
+  },
+  "provisional": true,
+  "metrics": {
+    "front_foot_stride": {
+      "path": [
+        "front_foot_stride",
+        "stride_length_frac_height"
+      ],
+      "name": "Front-foot stride",
+      "short": "Stride",
+      "unit": "frac_height",
+      "direction": "none",
+      "n_shots": 8,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.054374,
+        0.078159,
+        0.111093,
+        0.124655,
+        0.169672,
+        0.181653,
+        0.197554,
+        0.269496
+      ],
+      "quantiles": {
+        "p10": 0.071024,
+        "p25": 0.102859,
+        "p50": 0.147164,
+        "p75": 0.185628,
+        "p90": 0.219137
+      },
+      "mean": 0.148332,
+      "sd": 0.065545
+    },
+    "back_foot_depth": {
+      "path": [
+        "back_foot_depth",
+        "depth_frac_height"
+      ],
+      "name": "Back-foot depth",
+      "short": "Depth",
+      "unit": "frac_height",
+      "direction": "none",
+      "n_shots": 8,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.008755,
+        0.055598,
+        0.090446,
+        0.122803,
+        0.204884,
+        0.205884,
+        0.296686,
+        0.305949
+      ],
+      "quantiles": {
+        "p10": 0.041545,
+        "p25": 0.081734,
+        "p50": 0.163844,
+        "p75": 0.228585,
+        "p90": 0.299465
+      },
+      "mean": 0.161376,
+      "sd": 0.102521
+    },
+    "head_stability": {
+      "path": [
+        "head",
+        "head_stability_frac_height"
+      ],
+      "name": "Head stability",
+      "short": "Head",
+      "unit": "frac_height",
+      "direction": "lower",
+      "n_shots": 8,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.005872,
+        0.052796,
+        0.068048,
+        0.1072,
+        0.127407,
+        0.130722,
+        0.138305,
+        0.203908
+      ],
+      "quantiles": {
+        "p10": 0.038719,
+        "p25": 0.064235,
+        "p50": 0.117304,
+        "p75": 0.132618,
+        "p90": 0.157986
+      },
+      "mean": 0.104282,
+      "sd": 0.05698
+    },
+    "head_movement": {
+      "path": [
+        "head",
+        "max_head_movement_frac_height"
+      ],
+      "name": "Head movement",
+      "short": "Head max",
+      "unit": "frac_height",
+      "direction": "lower",
+      "n_shots": 7,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.05374,
+        0.275426,
+        0.353568,
+        0.382379,
+        0.417113,
+        0.474703,
+        0.502678
+      ],
+      "quantiles": {
+        "p10": 0.186752,
+        "p25": 0.314497,
+        "p50": 0.382379,
+        "p75": 0.445908,
+        "p90": 0.485893
+      },
+      "mean": 0.351372,
+      "sd": 0.140278
+    },
+    "swing_path": {
+      "path": [
+        "swing",
+        "swing_straightness_mean"
+      ],
+      "name": "Swing path",
+      "short": "Swing",
+      "unit": "stance_widths",
+      "direction": "lower",
+      "n_shots": 1,
+      "n_players": 1,
+      "usable": false,
+      "samples": [
+        0.339832
+      ],
+      "quantiles": {
+        "p10": 0.339832,
+        "p25": 0.339832,
+        "p50": 0.339832,
+        "p75": 0.339832,
+        "p90": 0.339832
+      },
+      "mean": 0.339832,
+      "sd": null
+    },
+    "backlift_height": {
+      "path": [
+        "swing",
+        "backlift_height_norm"
+      ],
+      "name": "Backlift height",
+      "short": "Backlift",
+      "unit": "stance_widths",
+      "direction": "higher",
+      "n_shots": 3,
+      "n_players": 1,
+      "usable": false,
+      "samples": [
+        0.655844,
+        1.382318,
+        2.997479
+      ],
+      "quantiles": {
+        "p10": 0.801139,
+        "p25": 1.019081,
+        "p50": 1.382318,
+        "p75": 2.189898,
+        "p90": 2.674447
+      },
+      "mean": 1.678547,
+      "sd": 0.978648
+    },
+    "trigger_duration": {
+      "path": [
+        "trigger",
+        "duration_sec"
+      ],
+      "name": "Trigger duration",
+      "short": "Trigger",
+      "unit": "s",
+      "direction": "none",
+      "n_shots": 8,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.233333,
+        0.266667,
+        0.266667,
+        0.36,
+        0.366667,
+        0.666667,
+        0.8,
+        0.833333
+      ],
+      "quantiles": {
+        "p10": 0.256667,
+        "p25": 0.266667,
+        "p50": 0.363333,
+        "p75": 0.7,
+        "p90": 0.81
+      },
+      "mean": 0.474167,
+      "sd": 0.234768
+    },
+    "trigger_timing": {
+      "path": [
+        "trigger",
+        "gap_to_swing_sec"
+      ],
+      "name": "Trigger timing",
+      "short": "Gap",
+      "unit": "s",
+      "direction": "none",
+      "n_shots": 8,
+      "n_players": 2,
+      "usable": true,
+      "samples": [
+        0.066667,
+        0.066667,
+        0.066667,
+        0.066667,
+        0.066667,
+        0.366667,
+        0.68,
+        1.033333
+      ],
+      "quantiles": {
+        "p10": 0.066667,
+        "p25": 0.066667,
+        "p50": 0.066667,
+        "p75": 0.445,
+        "p90": 0.786
+      },
+      "mean": 0.301667,
+      "sd": 0.346197
+    }
+  }
+}

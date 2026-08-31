@@ -1,0 +1,116 @@
+{
+  "clip_id": "srt-outdoor-2",
+  "model_version": "api-batting-v1",
+  "video_sha256": "7bb38cbde45894c507ede50186849324f4d218875e1cc1065211731cbc77a1a2",
+  "built_at": "2026-08-18T04:06:13+00:00",
+  "manifest": {
+    "clip_id": "srt-outdoor-2",
+    "player": "SRT",
+    "video": "videos/pro-srt-outdoor-2.mp4",
+    "height_cm": 165,
+    "handedness": "RIGHT",
+    "shot_type": "front_foot_drive",
+    "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+    "notes": "outdoor nets, source seconds 30.10-33.40; static camera, square-on"
+  },
+  "payload": {
+    "video": {
+      "path": "videos/pro-srt-outdoor-2.mp4",
+      "fps": 30.0,
+      "width": 640,
+      "height": 360,
+      "frame_count": 99
+    },
+    "calibration": {
+      "height_cm": 175.0,
+      "px_per_cm": 0.7864905666995358,
+      "standing_extent_px": 121.1195472717285,
+      "visible_fraction": 0.88
+    },
+    "shots": [
+      {
+        "frames": {
+          "trigger_start": 0,
+          "trigger_end": 7,
+          "swing_start": 38,
+          "swing_peak": 51,
+          "swing_end": 68
+        },
+        "gate": {
+          "passed": true,
+          "facing": -1.0,
+          "start_rel_norm": -1.1029088067922115,
+          "end_rel_norm": 1.3317803491998166,
+          "travel_norm": 2.434689155992028,
+          "reason": "hands_crossed_body"
+        },
+        "head": {
+          "max_head_movement": 1.3536961723354661,
+          "head_stability": 0.20213733553042612,
+          "head_movement_label": "needs work",
+          "head_front_knee_dx": -6.8408203125,
+          "head_over_knee_score": 5.082025008730315,
+          "head_over_knee_label": "needs work",
+          "max_head_movement_cm": 61.87436497536034,
+          "head_stability_cm": 9.23923663917771,
+          "max_head_movement_frac_height": 0.35356779985920195,
+          "head_stability_frac_height": 0.05279563793815834
+        },
+        "front_foot_stride": {
+          "method": "velocity",
+          "stride_length_cm": 21.814626681606725,
+          "stride_length_frac_height": 0.12465500960918129,
+          "stride_dx_cm": 21.80890281986487,
+          "stride_dy_cm": -0.4996949585078628,
+          "stride_angle_deg": -1.3125558793331877,
+          "start_frame": 0,
+          "end_frame": 8
+        },
+        "back_foot_depth": {
+          "method": "velocity",
+          "depth_cm": 21.49048541339612,
+          "depth_frac_height": 0.12280277379083497,
+          "dx_cm": 21.465658402800067,
+          "dy_cm": 1.032701620842329,
+          "start_frame": 0,
+          "end_frame": 8
+        },
+        "balance": {
+          "head_inside_base": false,
+          "hip_inside_base": false,
+          "head_base_offset_norm": 15.890272026594976,
+          "hip_base_offset_norm": 2.0679507010453557,
+          "balance_label": "needs work"
+        },
+        "trigger": {
+          "duration_sec": 0.26666666666666666,
+          "gap_to_swing_sec": 1.0333333333333334,
+          "energy_area": 0.15563057924753376,
+          "energy_peak": 1.0459539190742135
+        },
+        "swing": {
+          "backlift_height_norm": 0.6558443137836779,
+          "swing_straightness_mean": null,
+          "swing_straightness_max": null,
+          "swing_label": "unknown"
+        }
+      }
+    ],
+    "swing_candidates_rejected": 0,
+    "consistency": {
+      "trigger_duration_cv": 0.0,
+      "trigger_gap_cv": 0.0,
+      "trigger_energy_area_cv": 0.0,
+      "trigger_energy_peak_cv": 0.0,
+      "stride_length_cv": 0.0,
+      "stride_dx_cv": 0.0,
+      "stride_dy_cv": 0.0,
+      "backlift_height_cv": 0.0,
+      "swing_straightness_mean_cv": null,
+      "stance_ratio_cv": 0.0,
+      "stride_frac_height_cv": 0.0,
+      "back_foot_depth_frac_height_cv": 0.0,
+      "head_stability_frac_height_cv": 0.0
+    }
+  }
+}

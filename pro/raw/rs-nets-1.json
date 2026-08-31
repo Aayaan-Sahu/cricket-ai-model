@@ -1,0 +1,116 @@
+{
+  "clip_id": "rs-nets-1",
+  "model_version": "api-batting-v1",
+  "video_sha256": "a0d7f3e1852aa41e40c2a7e96c42ca6c5c3b74951455dae151169ea77428db32",
+  "built_at": "2026-08-18T04:15:33+00:00",
+  "manifest": {
+    "clip_id": "rs-nets-1",
+    "player": "RS",
+    "video": "videos/pro-rs-nets-1.mp4",
+    "height_cm": 173,
+    "handedness": "RIGHT",
+    "shot_type": "front_foot_drive",
+    "source": "youtube lVVV2AePiIU 'Rohit Sharma heads to Shivaji Park nets for batting practice ahead of Australia ODIs' (Sports Today) \u2014 news footage, used only to derive aggregate statistics",
+    "notes": "open nets, source seconds 0.20-3.80; static camera, square-on, crowd behind"
+  },
+  "payload": {
+    "video": {
+      "path": "videos/pro-rs-nets-1.mp4",
+      "fps": 25.0,
+      "width": 640,
+      "height": 360,
+      "frame_count": 90
+    },
+    "calibration": {
+      "height_cm": 175.0,
+      "px_per_cm": 1.573106978775619,
+      "standing_extent_px": 242.25847473144532,
+      "visible_fraction": 0.88
+    },
+    "shots": [
+      {
+        "frames": {
+          "trigger_start": 9,
+          "trigger_end": 17,
+          "swing_start": 34,
+          "swing_peak": 43,
+          "swing_end": 54
+        },
+        "gate": {
+          "passed": true,
+          "facing": 1.0,
+          "start_rel_norm": -0.31827399296881326,
+          "end_rel_norm": 0.5062805725737585,
+          "travel_norm": 0.8245545655425717,
+          "reason": "hands_crossed_body"
+        },
+        "head": {
+          "max_head_movement": 0.5928743443263988,
+          "head_stability": 0.06477673175943152,
+          "head_movement_label": "needs work",
+          "head_front_knee_dx": -53.9063720703125,
+          "head_over_knee_score": 4.562921295869424,
+          "head_over_knee_label": "needs work",
+          "max_head_movement_cm": 9.404507018071998,
+          "head_stability_cm": 1.0275250299985288,
+          "max_head_movement_frac_height": 0.053740040103268556,
+          "head_stability_frac_height": 0.005871571599991593
+        },
+        "front_foot_stride": {
+          "method": "velocity",
+          "stride_length_cm": 9.515435986956097,
+          "stride_length_frac_height": 0.054373919925463414,
+          "stride_dx_cm": 5.238442912464526,
+          "stride_dy_cm": 7.9436917031509555,
+          "stride_angle_deg": 56.59726880829382,
+          "start_frame": 9,
+          "end_frame": 25
+        },
+        "back_foot_depth": {
+          "method": "velocity",
+          "depth_cm": 1.5322082768002117,
+          "depth_frac_height": 0.008755475867429781,
+          "dx_cm": 1.422588896799737,
+          "dy_cm": 0.5691247966809928,
+          "start_frame": 11,
+          "end_frame": 13
+        },
+        "balance": {
+          "head_inside_base": false,
+          "hip_inside_base": true,
+          "head_base_offset_norm": 3.4458256830986898,
+          "hip_base_offset_norm": 0.24224190522821903,
+          "balance_label": "needs work"
+        },
+        "trigger": {
+          "duration_sec": 0.36,
+          "gap_to_swing_sec": 0.68,
+          "energy_area": 0.6466004549384259,
+          "energy_peak": 1.9554221749208636
+        },
+        "swing": {
+          "backlift_height_norm": 4.227135451783032,
+          "swing_straightness_mean": 0.33983203415342367,
+          "swing_straightness_max": 0.6272936280928161,
+          "swing_label": "needs work"
+        }
+      }
+    ],
+    "swing_candidates_rejected": 1,
+    "consistency": {
+      "trigger_duration_cv": 0.0,
+      "trigger_gap_cv": 0.0,
+      "trigger_energy_area_cv": 0.0,
+      "trigger_energy_peak_cv": 0.0,
+      "stride_length_cv": 0.0,
+      "stride_dx_cv": 0.0,
+      "stride_dy_cv": 0.0,
+      "backlift_height_cv": 0.0,
+      "swing_straightness_mean_cv": 0.0,
+      "stance_ratio_cv": 0.0,
+      "stride_frac_height_cv": 0.0,
+      "back_foot_depth_frac_height_cv": 0.0,
+      "head_stability_frac_height_cv": 0.0
+    }
+  }
+}

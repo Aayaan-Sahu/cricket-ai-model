@@ -1,0 +1,9 @@
+clip_id,player,shot_type,handedness,shot_index,front_foot_stride,back_foot_depth,head_stability,head_movement,swing_path,backlift_height,trigger_duration,trigger_timing
+rs-nets-1,RS,front_foot_drive,RIGHT,0,0.054374,0.008755,0.005872,0.05374,0.339832,,0.36,0.68
+srt-indoor-1,SRT,front_foot_drive,RIGHT,0,0.181653,0.296686,0.127407,0.502678,,2.997479,0.666667,0.366667
+srt-indoor-2,SRT,front_foot_drive,RIGHT,0,0.269496,0.055598,0.138305,0.474703,,1.382318,0.366667,0.066667
+srt-indoor-3,SRT,front_foot_drive,RIGHT,0,0.197554,0.305949,0.203908,,,,0.233333,0.066667
+srt-outdoor-1,SRT,front_foot_drive,RIGHT,0,0.078159,0.205884,0.068048,0.275426,,,0.833333,0.066667
+srt-outdoor-2,SRT,front_foot_drive,RIGHT,0,0.124655,0.122803,0.052796,0.353568,,0.655844,0.266667,1.033333
+srt-outdoor-3,SRT,front_foot_drive,RIGHT,0,0.169672,0.204884,0.130722,0.382379,,,0.266667,0.066667
+srt-outdoor-4,SRT,front_foot_drive,RIGHT,0,0.111093,0.090446,0.1072,0.417113,,,0.8,0.066667

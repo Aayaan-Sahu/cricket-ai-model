@@ -1,0 +1,87 @@
+{
+  "discipline": "batting",
+  "reference_version": "batting-pro-2026-08-a",
+  "identity_note": "Player identity comes from each source video's title and framing, not from frame-by-frame verification \u2014 at 640x360 through net mesh a face is not resolvable. Treat the player codes as 'the batter in this clip', which is what n_players actually counts.",
+  "clips": [
+    {
+      "clip_id": "srt-outdoor-1",
+      "player": "SRT",
+      "video": "videos/pro-srt-outdoor-1.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "outdoor nets, source seconds 24.30-30.00; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-outdoor-2",
+      "player": "SRT",
+      "video": "videos/pro-srt-outdoor-2.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "outdoor nets, source seconds 30.10-33.40; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-outdoor-3",
+      "player": "SRT",
+      "video": "videos/pro-srt-outdoor-3.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "outdoor nets, source seconds 47.00-49.15; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-outdoor-4",
+      "player": "SRT",
+      "video": "videos/pro-srt-outdoor-4.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "outdoor nets, source seconds 52.00-56.70; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-indoor-1",
+      "player": "SRT",
+      "video": "videos/pro-srt-indoor-1.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "indoor nets, source seconds 67.70-70.65; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-indoor-2",
+      "player": "SRT",
+      "video": "videos/pro-srt-indoor-2.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "indoor nets, source seconds 70.80-76.50; static camera, square-on"
+    },
+    {
+      "clip_id": "srt-indoor-3",
+      "player": "SRT",
+      "video": "videos/pro-srt-indoor-3.mp4",
+      "height_cm": 165,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV\u2026 'Sachin Tendulkar Batting Practice In Nets (HD)' (Sport Blaster, youtu.be/Nw9-GT8phVQ) \u2014 broadcast/handout nets footage, used only to derive aggregate statistics",
+      "notes": "indoor nets, source seconds 76.70-79.45; static camera, square-on"
+    },
+    {
+      "clip_id": "rs-nets-1",
+      "player": "RS",
+      "video": "videos/pro-rs-nets-1.mp4",
+      "height_cm": 173,
+      "handedness": "RIGHT",
+      "shot_type": "front_foot_drive",
+      "source": "youtube lVVV2AePiIU 'Rohit Sharma heads to Shivaji Park nets for batting practice ahead of Australia ODIs' (Sports Today) \u2014 news footage, used only to derive aggregate statistics",
+      "notes": "open nets, source seconds 0.20-3.80; static camera, square-on, crowd behind"
+    }
+  ]
+}
