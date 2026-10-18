@@ -560,9 +560,19 @@ def _shot_payload(metrics, event, calibration):
         "depth_frac_height": to_frac_height(metrics.get("back_foot_depth_px"), calibration),
     }
 
+    # The offsets behind balance_label (batting_metrics_for_event scores the
+    # worse of the two against 0.25 / 0.40), so the platform can score balance
+    # on a continuous scale instead of only the three-way label.
+    head_offset = finite_float(metrics.get("head_base_offset_norm"))
+    hip_offset = finite_float(metrics.get("hip_base_offset_norm"))
     balance = {
         "head_inside_base": metrics.get("head_inside_base"),
         "hip_inside_base": metrics.get("hip_inside_base"),
+        "head_base_offset_norm": head_offset,
+        "hip_base_offset_norm": hip_offset,
+        "worst_base_offset_norm": (
+            None if head_offset is None or hip_offset is None else max(head_offset, hip_offset)
+        ),
         "balance_label": _label_or_none(metrics.get("balance_label")),
     }
 
@@ -573,6 +583,9 @@ def _shot_payload(metrics, event, calibration):
 
     swing = {
         "swing_straightness_mean": finite_float(metrics.get("swing_straightness_mean")),
+        # The same deviation in real units — swing_straightness_mean is in
+        # setup-stance-width units, like max_head_movement.
+        "swing_deviation_cm": stance_units_to_cm(metrics.get("swing_straightness_mean")),
         "swing_label": _label_or_none(metrics.get("swing_label")),
         "backlift_height_cm": to_cm(metrics.get("backlift_height_px"), calibration),
         "backlift_height_norm": finite_float(metrics.get("backlift_height_norm")),
