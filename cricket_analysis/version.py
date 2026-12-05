@@ -1,5 +1,6 @@
 """Model/pipeline version string, shown to coaches on every report."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,11 @@ ANALYSIS_VERSION = "0.1.0"
 
 
 def _git_sha() -> str:
+    # Container images have no .git; the build bakes the SHA in instead
+    # (modal_app.py, or --build-arg GIT_SHA for worker/Dockerfile).
+    baked = os.environ.get("CRICKET_GIT_SHA", "").strip()
+    if baked:
+        return baked
     try:
         return subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],

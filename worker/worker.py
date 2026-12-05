@@ -27,13 +27,16 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-PLATFORM_URL = os.environ.get("PLATFORM_URL", "").rstrip("/")
-INGEST_SECRET = os.environ.get("REPORTS_INGEST_SECRET", "")
+# Stripped: values pasted into a secrets UI often carry a trailing space or
+# newline, which otherwise surfaces as an unparseable URL or a silent 401.
+PLATFORM_URL = os.environ.get("PLATFORM_URL", "").strip().rstrip("/")
+INGEST_SECRET = os.environ.get("REPORTS_INGEST_SECRET", "").strip()
 POLL_INTERVAL_SEC = float(os.environ.get("POLL_INTERVAL_SEC", "15"))
 ANALYSIS_TIMEOUT_SEC = float(os.environ.get("ANALYSIS_TIMEOUT_SEC", "600"))
 
@@ -92,6 +95,19 @@ def download(url, dest):
                 fh.write(chunk)
 
 
+# What the video loader recognises (ultralytics picks image-vs-video by file
+# extension and rejects a file without one, whatever its contents).
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mpg", ".mpeg", ".wmv", ".ts"}
+
+
+def video_suffix(url):
+    """File extension for a downloaded video, taken from the URL path.
+    Falls back to .mp4: the decoder sniffs the real container from the bytes,
+    the extension only has to be one the loader accepts."""
+    suffix = Path(urlsplit(url).path).suffix.lower()
+    return suffix if suffix in VIDEO_SUFFIXES else ".mp4"
+
+
 def run_analysis(video_path, category, height_cm, handedness):
     """Run one analysis in a child process. Returns (payload, error_message)."""
     command = [
@@ -107,6 +123,10 @@ def run_analysis(video_path, category, height_cm, handedness):
     ]
     if height_cm is not None:
         command += ["--height-cm", str(height_cm)]
+    # The payload comes back through a file, not stdout: the ML stack writes
+    # its own notices to stdout and they would corrupt the JSON.
+    output_path = Path(video_path).with_name("payload.json")
+    command += ["--output", str(output_path)]
 
     try:
         result = subprocess.run(
@@ -124,9 +144,9 @@ def run_analysis(video_path, category, height_cm, handedness):
         return None, ERROR_ANALYSIS
 
     try:
-        return json.loads(result.stdout), None
-    except json.JSONDecodeError:
-        log.error("analysis produced invalid JSON: %s", result.stdout[:500])
+        return json.loads(output_path.read_text()), None
+    except (OSError, json.JSONDecodeError) as error:
+        log.error("analysis produced no usable payload: %s", error)
         return None, ERROR_ANALYSIS
 
 
@@ -156,7 +176,7 @@ def process(job):
     started = time.monotonic()
 
     with tempfile.TemporaryDirectory() as tmp:
-        video_path = Path(tmp) / "video"
+        video_path = Path(tmp) / f"video{video_suffix(job['signedUrl'])}"
         try:
             download(job["signedUrl"], video_path)
         except Exception:
