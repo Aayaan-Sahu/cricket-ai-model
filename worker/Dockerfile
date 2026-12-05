@@ -18,9 +18,16 @@ RUN pip install --no-cache-dir \
 # The analysis package, the worker, and the model weights.
 COPY cricket_analysis ./cricket_analysis
 COPY worker ./worker
+# The pro-reference set; without it reports ship with no pro comparison.
+COPY pro ./pro
+COPY pro_reference.py ./
 COPY yolo26n-pose.pt best-bat-detector.pt best-ball-detector.pt ./
 
+# The image has no .git, so pass the commit for the reported model version:
+#   docker build --build-arg GIT_SHA=$(git rev-parse --short HEAD) ...
+ARG GIT_SHA=unknown
 ENV CRICKET_WEIGHTS_DIR=/app \
+    CRICKET_GIT_SHA=$GIT_SHA \
     PYTHONUNBUFFERED=1
 
 # PLATFORM_URL and REPORTS_INGEST_SECRET must be provided at runtime.

@@ -23,6 +23,15 @@ def test_normalizers():
     assert worker.normalize_handedness("ambidextrous") == "right"
 
 
+def test_video_suffix_from_signed_url():
+    signed = "https://storage.example/object/sign/player-videos/a/b/clip.MOV?token=x.y.z"
+    assert worker.video_suffix(signed) == ".mov"
+    assert worker.video_suffix("https://storage.example/sign/clip.mp4?token=t") == ".mp4"
+    # No or unknown extension still yields one the video loader accepts.
+    assert worker.video_suffix("https://storage.example/signed") == ".mp4"
+    assert worker.video_suffix("https://storage.example/clip.exe?token=t") == ".mp4"
+
+
 def _job():
     return {
         "videoId": "11111111-1111-4111-8111-111111111111",

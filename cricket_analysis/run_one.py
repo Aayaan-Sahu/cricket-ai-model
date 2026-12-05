@@ -7,7 +7,8 @@ claim loop, and a hard timeout can kill it cleanly).
     python -m cricket_analysis.run_one --video clip.mp4 --category batting \
         --height-cm 175 --handedness right
 
-stdout: the payload JSON (exactly what goes into the report PUT's `payload`).
+stdout (or the --output file): the payload JSON, exactly what goes into the
+report PUT's `payload`.
 stderr + exit 1: a JSON object {"error": "..."} safe to store on the report.
 """
 
@@ -71,6 +72,14 @@ def main():
         default="right",
         help="Batting or bowling hand for this video",
     )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Write the payload JSON to this file instead of stdout. The "
+        "worker uses this: the ML stack prints its own notices to stdout "
+        "(e.g. ultralytics' first-run settings message), which would "
+        "otherwise be mixed into the payload.",
+    )
     args = parser.parse_args()
 
     # Import after argparse so `--help` works without the ML stack installed.
@@ -96,7 +105,11 @@ def main():
         )
         return 1
 
-    json.dump(jsonable(payload), sys.stdout, allow_nan=False)
+    if args.output:
+        with open(args.output, "w") as handle:
+            json.dump(jsonable(payload), handle, allow_nan=False)
+    else:
+        json.dump(jsonable(payload), sys.stdout, allow_nan=False)
     return 0
 
 
